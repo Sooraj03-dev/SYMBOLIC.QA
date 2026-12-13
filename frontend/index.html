@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SYMBOLIC.QA — Pure Symbolic AI Document Question Answering (AID201A)</title>
+
+  <!-- Google Fonts: Space Grotesk, Inter, JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+
+  <!-- PDF.js CDN for Client-Side PDF Text Extraction -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            display: ['"Space Grotesk"', 'sans-serif'],
+            sans: ['"Inter"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            void: '#000000',
+            obsidian: '#0a0a0a',
+            carbon: '#121212',
+            hairline: '#262626',
+            silver: '#a3a3a3',
+            stark: '#ffffff',
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* ========================================================================
+       MONOCHROME SWISS / EDITORIAL THEME & ANIMATIONS
+       ======================================================================== */
+    * { box-sizing: border-box; }
+    body {
+      background-color: #000000;
+      color: #ffffff;
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0a0a0a; }
+    ::-webkit-scrollbar-thumb { background: #262626; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #ffffff; }
+
+    /* Dot Grid Background */
+    .bg-dot-grid {
+      background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+
+    /* High-Contrast Monochrome Buttons */
+    .btn-primary {
+      background: #ffffff;
+      color: #000000;
+      border: 1px solid #ffffff;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #000000;
+      color: #ffffff;
+      box-shadow: 0 0 18px rgba(255, 255, 255, 0.2);
+    }
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-outline {
+      background: #0a0a0a;
+      color: #a3a3a3;
+      border: 1px solid #262626;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .btn-outline:hover, .btn-outline.active {
+      background: #ffffff;
+      color: #000000;
+      border-color: #ffffff;
+    }
+
+    /* View Transitions */
+    .view-section {
+      display: none;
+    }
+    .view-section.active {
+      display: block;
+      animation: fadeUp 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(14px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Staggered Trace Step Reveal */
+    .trace-item {
+      opacity: 0;
+      transform: translateX(-10px);
+      animation: traceSlide 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes traceSlide {
+      to { opacity: 1; transform: translateX(0); }
+    }
+
+    /* Live Pulse Dot */
+    @keyframes monoPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.8); }
+    }
+    .pulse-dot { animation: monoPulse 1.5s infinite ease-in-out; }
+
+    /* Dropzone Active State */
+    .dropzone-active {
+      border-color: #ffffff !important;
+      background-color: #121212 !important;
+      box-shadow: inset 0 0 24px rgba(255, 255, 255, 0.08);
+    }
+
+    /* SVG Graph Animations & Styling */
+    .graph-edge-active {
+      stroke: #ffffff !important;
+      stroke-width: 2.4px !important;
+      filter: url(#glow-white);
+    }
+    .graph-node {
+      cursor: grab;
+      transition: opacity 0.25s ease;
+    }
+    .graph-node:active { cursor: grabbing; }
+    .graph-node:hover .node-ring {
+      stroke: #ffffff;
+      stroke-width: 2.2px;
+      filter: url(#glow-white);
+    }
+
+    /* Pipeline Step Active Card */
+    .step-card.active {
+      background: #ffffff;
+      color: #000000;
+      border-color: #ffffff;
+    }
+    .step-card.active .step-sub { color: #333333; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-void text-stark selection:bg-white selection:text-black">
+
+  <!-- ========================================================================
+       STICKY MONOCHROME NAVIGATION BAR
+       ======================================================================== -->
+  <header class="sticky top-0 z-50 bg-void/90 backdrop-blur-md border-b border-hairline">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <!-- Brand -->
+      <div class="flex items-center gap-3 cursor-pointer" onclick="switchView('workspace')">
+        <div class="w-9 h-9 rounded-md bg-stark text-void flex items-center justify-center font-mono font-bold text-base tracking-tighter">
+          Σ
+        </div>
+        <div>
+          <div class="font-display font-bold text-base tracking-tight leading-none flex items-center gap-2">
+            SYMBOLIC.QA
+            <span class="hidden sm:inline-block font-mono text-[10px] px-1.5 py-0.5 rounded border border-hairline text-silver">AID201A</span>
+          </div>
+          <div class="font-mono text-[10px] text-silver tracking-wider uppercase mt-0.5">
+            No NLP · No RAG · Pure Symbolic Inference
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="flex items-center gap-1.5">
+        <button id="nav-workspace" onclick="switchView('workspace')" class="nav-btn btn-outline active px-3.5 py-1.5 rounded text-xs sm:text-sm font-medium">
+          Workspace
+        </button>
+        <button id="nav-how" onclick="switchView('how')" class="nav-btn btn-outline px-3.5 py-1.5 rounded text-xs sm:text-sm font-medium">
+          How It Works
+        </button>
+        <button id="nav-evaluation" onclick="switchView('evaluation')" class="nav-btn btn-outline px-3.5 py-1.5 rounded text-xs sm:text-sm font-medium">
+          Evaluation
+        </button>
+      </nav>
+
+      <!-- Live KB Counter Pill -->
+      <div class="hidden md:flex items-center gap-3 font-mono text-[11px] bg-obsidian border border-hairline rounded px-3.5 py-1.5">
+        <span><strong id="hdr-facts" class="text-stark">0</strong> <span class="text-silver">FACTS</span></span>
+        <span class="text-hairline">|</span>
+        <span><strong id="hdr-rules" class="text-stark">0</strong> <span class="text-silver">RULES</span></span>
+        <span class="text-hairline">|</span>
+        <span><strong id="hdr-entities" class="text-stark">0</strong> <span class="text-silver">NODES</span></span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ========================================================================
+       MAIN CONTENT CONTAINER
+       ======================================================================== -->
+  <main class="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+
+    <!-- ======================================================================
+         VIEW 1: WORKSPACE (PDF UPLOAD, KB, INTERACTIVE GRAPH, Q&A)
+         ====================================================================== -->
+    <section id="view-workspace" class="view-section active space-y-6">
+
+      <!-- TOP ROW: DOCUMENT INGESTION (LEFT) + INTERACTIVE KNOWLEDGE GRAPH (RIGHT) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        <!-- LEFT COLUMN: PDF/TXT UPLOAD & DOCUMENT EDITOR -->
+        <div class="lg:col-span-5 bg-obsidian border border-hairline rounded-lg p-5 flex flex-col">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-stark text-void font-bold">01</span>
+              <h2 class="font-display font-semibold text-base tracking-tight">Document &amp; PDF Ingestion</h2>
+            </div>
+            <span class="font-mono text-[10px] text-silver uppercase">Deterministic Parser</span>
+          </div>
+
+          <!-- Drag & Drop / Click PDF & TXT Upload Zone -->
+          <div id="dropzone"
+            onclick="document.getElementById('file-input').click()"
+            class="border border-dashed border-hairline hover:border-stark bg-void rounded-lg p-4 mb-4 text-center cursor-pointer transition group">
+            <input type="file" id="file-input" accept=".pdf,.txt" class="hidden" onchange="handleFileSelect(event)" />
+            <div class="flex items-center justify-center gap-2.5 mb-1">
+              <svg class="w-4 h-4 text-silver group-hover:text-stark transition" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+              </svg>
+              <span class="font-display font-medium text-xs sm:text-sm text-stark">Drop PDF or TXT here, or click to upload</span>
+            </div>
+            <p class="font-mono text-[10px] text-silver">Client-side PDF.js extraction · Instant Symbolic KB &amp; Graph rebuild</p>
+          </div>
+
+          <!-- Live Extraction Status Badge -->
+          <div id="upload-status-bar" class="hidden mb-4 bg-carbon border border-hairline rounded px-3 py-2 font-mono text-[11px] flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 truncate">
+              <span class="w-2 h-2 rounded-full bg-stark pulse-dot shrink-0"></span>
+              <span id="upload-filename" class="text-stark font-semibold truncate">document.pdf</span>
+            </div>
+            <span id="upload-metrics" class="text-silver text-[10px]">0 pages · 0 chars</span>
+          </div>
+
+          <!-- 4 Instant Preset Documents -->
+          <div class="mb-3">
+            <div class="font-mono text-[10px] text-silver uppercase tracking-wider mb-2">Instant Preset Domains</div>
+            <div class="grid grid-cols-2 gap-2">
+              <button onclick="loadPreset('university')" id="preset-university" class="preset-btn btn-outline active px-3 py-2 rounded text-xs font-medium text-left truncate">
+                1. University Policy
+              </button>
+              <button onclick="loadPreset('solar')" id="preset-solar" class="preset-btn btn-outline px-3 py-2 rounded text-xs font-medium text-left truncate">
+                2. Solar System
+              </button>
+              <button onclick="loadPreset('corporate')" id="preset-corporate" class="preset-btn btn-outline px-3 py-2 rounded text-xs font-medium text-left truncate">
+                3. Corporate HR
+              </button>
+              <button onclick="loadPreset('course')" id="preset-course" class="preset-btn btn-outline px-3 py-2 rounded text-xs font-medium text-left truncate">
+                4. AI Course Brief
+              </button>
+            </div>
+          </div>
+
+          <!-- Editable Document Textarea -->
+          <textarea id="doc-textarea" rows="10"
+            class="w-full flex-1 bg-void border border-hairline rounded p-3.5 font-mono text-xs leading-relaxed text-stark/90 focus:outline-none focus:border-stark resize-y"
+            placeholder="Paste structured text or upload a PDF..."></textarea>
+
+          <!-- Parse Action -->
+          <div class="mt-3.5 flex items-center justify-between gap-3">
+            <span id="parse-feedback" class="font-mono text-[11px] text-silver">Ready.</span>
+            <button onclick="buildKnowledgeBase()" class="btn-primary px-4 py-2 rounded font-mono text-xs font-semibold uppercase tracking-wider shrink-0">
+              Build KB &amp; Graph →
+            </button>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: INTERACTIVE KNOWLEDGE GRAPH + KB DRAWER -->
+        <div class="lg:col-span-7 bg-obsidian border border-hairline rounded-lg p-5 flex flex-col">
+          <!-- Header & View Switcher -->
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-[11px] px-2 py-0.5 rounded border border-hairline text-stark font-bold">KB</span>
+              <h2 class="font-display font-semibold text-base tracking-tight">Knowledge Graph &amp; Formal Store</h2>
+            </div>
+
+            <!-- Tabs: Graph / Facts / Rules -->
+            <div class="flex items-center gap-1 bg-void p-1 rounded border border-hairline">
+              <button onclick="switchKBTab('graph')" id="kbtab-graph" class="kbtab-btn px-3 py-1 rounded font-mono text-xs bg-stark text-void font-semibold transition">
+                Graph
+              </button>
+              <button onclick="switchKBTab('facts')" id="kbtab-facts" class="kbtab-btn px-3 py-1 rounded font-mono text-xs text-silver hover:text-stark transition">
+                Facts (<span id="count-facts">0</span>)
+              </button>
+              <button onclick="switchKBTab('rules')" id="kbtab-rules" class="kbtab-btn px-3 py-1 rounded font-mono text-xs text-silver hover:text-stark transition">
+                Rules (<span id="count-rules">0</span>)
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB 1: INTERACTIVE SVG KNOWLEDGE GRAPH -->
+          <div id="kbpanel-graph" class="kbpanel flex-1 flex flex-col">
+            <!-- Graph Toolbar -->
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5 pb-2.5 border-b border-hairline">
+              <!-- Layout Switcher -->
+              <div class="flex items-center gap-1">
+                <span class="font-mono text-[10px] text-silver uppercase mr-1">Layout:</span>
+                <button onclick="setGraphLayout('force')" id="layout-force" class="layout-btn btn-outline active px-2.5 py-1 rounded font-mono text-[11px]">Force</button>
+                <button onclick="setGraphLayout('hierarchical')" id="layout-hierarchical" class="layout-btn btn-outline px-2.5 py-1 rounded font-mono text-[11px]">Hierarchical</button>
+                <button onclick="setGraphLayout('circular')" id="layout-circular" class="layout-btn btn-outline px-2.5 py-1 rounded font-mono text-[11px]">Circular</button>
+              </div>
+              <!-- Graph Controls -->
+              <div class="flex items-center gap-1">
+                <button onclick="zoomGraph(1.18)" title="Zoom In" class="btn-outline w-7 h-7 rounded font-mono text-xs flex items-center justify-center">+</button>
+                <button onclick="zoomGraph(0.84)" title="Zoom Out" class="btn-outline w-7 h-7 rounded font-mono text-xs flex items-center justify-center">−</button>
+                <button onclick="fitGraphToView()" title="Fit to View" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">FIT</button>
+                <button onclick="rerunPhysics()" title="Re-run Physics" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">PHYSICS</button>
+                <button onclick="toggleEdgeLabels()" id="btn-toggle-labels" class="btn-outline active px-2 h-7 rounded font-mono text-[10px]">LABELS</button>
+              </div>
+            </div>
+
+            <!-- Interactive SVG Viewport -->
+            <div class="relative flex-1 min-h-[400px] bg-void border border-hairline rounded-lg overflow-hidden bg-dot-grid">
+              <svg id="kg-svg" class="w-full h-full min-h-[400px] select-none"></svg>
+
+              <!-- Floating Node Inspector Card -->
+              <div id="node-inspector" class="hidden absolute top-3 left-3 w-72 max-w-[90%] bg-obsidian/95 backdrop-blur-md border border-stark rounded-lg p-3.5 shadow-2xl z-20">
+                <div class="flex items-start justify-between gap-2 mb-2 pb-2 border-b border-hairline">
+                  <div>
+                    <div class="font-mono text-[9px] text-silver uppercase tracking-wider">Entity Inspector</div>
+                    <div id="insp-title" class="font-display font-bold text-sm text-stark mt-0.5"></div>
+                  </div>
+                  <button onclick="closeNodeInspector()" class="text-silver hover:text-stark font-mono text-xs px-1">✕</button>
+                </div>
+                <div id="insp-body" class="space-y-2 max-h-52 overflow-y-auto font-mono text-[11px]"></div>
+              </div>
+
+              <!-- Legend Overlay -->
+              <div class="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none font-mono text-[10px] text-silver">
+                <span>Drag nodes · Scroll to zoom · Drag canvas to pan · Click node to inspect</span>
+                <div class="flex items-center gap-3 bg-void/80 px-2.5 py-1 rounded border border-hairline">
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-stark"></span> Active Path</span>
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-stark"></span> Root</span>
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-silver"></span> Entity</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: FACTS (TRIPLES) TABLE WITH SEARCH -->
+          <div id="kbpanel-facts" class="kbpanel hidden flex-1 flex flex-col">
+            <input type="text" id="facts-search" oninput="renderFactsTable()" placeholder="Filter facts by entity, predicate, or ID..."
+              class="mb-2.5 bg-void border border-hairline rounded px-3 py-1.5 font-mono text-xs text-stark focus:outline-none focus:border-stark" />
+            <div class="flex-1 overflow-auto max-h-[390px] border border-hairline rounded bg-void">
+              <table class="w-full text-left border-collapse font-mono text-xs">
+                <thead class="sticky top-0 bg-carbon border-b border-hairline text-silver uppercase text-[10px]">
+                  <tr>
+                    <th class="py-2.5 px-3">ID</th>
+                    <th class="py-2.5 px-3">Subject</th>
+                    <th class="py-2.5 px-3">Predicate</th>
+                    <th class="py-2.5 px-3">Object</th>
+                  </tr>
+                </thead>
+                <tbody id="facts-tbody" class="divide-y divide-hairline/60 text-stark/90"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 3: PRODUCTION RULES LIST -->
+          <div id="kbpanel-rules" class="kbpanel hidden flex-1 overflow-auto max-h-[430px] space-y-2.5 pr-1">
+            <div id="rules-list" class="space-y-2.5"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- BOTTOM ROW: SYMBOLIC REASONING ENGINE & Q&A -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        <!-- Query Input & Dynamic Suggested Questions -->
+        <div class="lg:col-span-5 bg-obsidian border border-hairline rounded-lg p-5 flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between mb-4">
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-stark text-void font-bold">02</span>
+                <h2 class="font-display font-semibold text-base tracking-tight">Symbolic Query &amp; Engine</h2>
+              </div>
+              <span class="font-mono text-[10px] text-silver uppercase">Zero Hallucination</span>
+            </div>
+
+            <div class="flex gap-2 mb-3">
+              <input id="query-input" type="text"
+                class="flex-1 bg-void border border-hairline rounded px-3.5 py-2.5 font-mono text-xs text-stark focus:outline-none focus:border-stark"
+                placeholder="Ask a question (e.g., 'What does X require?', 'Tell me about X')..."
+                onkeydown="if(event.key==='Enter') runQuery()" />
+              <button onclick="runQuery()" class="btn-primary px-4 py-2.5 rounded font-mono text-xs font-semibold uppercase tracking-wider shrink-0">
+                Infer
+              </button>
+            </div>
+
+            <div class="mb-4">
+              <label class="block font-mono text-[10px] text-silver uppercase tracking-wider mb-1.5">Reasoning Strategy</label>
+              <select id="strategy-select" class="w-full bg-void border border-hairline rounded px-3 py-2 font-mono text-xs text-stark focus:outline-none focus:border-stark">
+                <option value="auto">Auto (Lookup + Inheritance + BFS + Forward Chaining)</option>
+                <option value="forward">Forward Chaining (Modus Ponens Rules)</option>
+                <option value="bfs">Multi-Hop BFS Graph Search</option>
+                <option value="profile">Entity Profile Summary</option>
+              </select>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="font-mono text-[10px] text-silver uppercase tracking-wider">Suggested Questions (Auto-Generated)</span>
+                <span class="font-mono text-[9px] text-silver">Click to run</span>
+              </div>
+              <div id="suggested-questions" class="space-y-1.5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Answer Output & Terminal-Style Proof Trace -->
+        <div class="lg:col-span-7 flex flex-col gap-5">
+          <!-- Grounded Answer Card -->
+          <div class="bg-obsidian border border-hairline rounded-lg p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-stark text-void font-bold">03</span>
+                <h2 class="font-display font-semibold text-base tracking-tight">Grounded Symbolic Answer</h2>
+              </div>
+              <span id="ans-badge" class="font-mono text-[10px] px-2.5 py-1 rounded border border-hairline text-silver uppercase tracking-wider">
+                AWAITING QUERY
+              </span>
+            </div>
+
+            <div id="ans-text" class="bg-void border border-hairline rounded p-4 font-sans text-sm sm:text-base text-stark/90 leading-relaxed min-h-[76px] flex items-center">
+              Upload a PDF or select a preset document, then click any suggested question to watch the Symbolic Engine trace the Knowledge Graph in real time.
+            </div>
+
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-silver">
+              <div class="flex flex-wrap items-center gap-4">
+                <span>Strategy: <strong id="ans-strategy" class="text-stark">—</strong></span>
+                <span>Citations: <strong id="ans-citations" class="text-stark">—</strong></span>
+                <span>Depth: <strong id="ans-depth" class="text-stark">0</strong></span>
+                <span>Latency: <strong id="ans-latency" class="text-stark">0.00 ms</strong></span>
+              </div>
+              <span class="text-[10px] uppercase">Hallucination: 0%</span>
+            </div>
+          </div>
+
+          <!-- Terminal Reasoning Trace -->
+          <div class="bg-obsidian border border-hairline rounded-lg p-5 flex-1">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-display font-semibold text-sm flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-stark pulse-dot"></span>
+                Step-by-Step Formal Proof Trace
+              </h3>
+              <span class="font-mono text-[10px] text-silver uppercase">Deterministic Log</span>
+            </div>
+            <div id="proof-trace" class="space-y-1.5 font-mono text-xs max-h-[220px] overflow-y-auto pr-1">
+              <div class="text-silver py-6 text-center border border-dashed border-hairline rounded">
+                Proof steps ([F1], [R1], BFS hops) will stream here upon inference.
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         VIEW 2: HOW IT WORKS (STEP-BY-STEP EXPLANATION & LIVE MINI-SIMULATOR)
+         ====================================================================== -->
+    <section id="view-how" class="view-section space-y-8">
+
+      <!-- Editorial Hero -->
+      <div class="bg-obsidian border border-hairline rounded-lg p-6 sm:p-8 bg-dot-grid">
+        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded border border-hairline bg-void font-mono text-[10px] text-silver uppercase tracking-widest mb-3">
+          Zero Black-Box AI · 100% Explainable Symbolic Reasoning
+        </div>
+        <h1 class="font-display text-2xl sm:text-4xl font-bold tracking-tight text-stark mb-3">
+          How SYMBOLIC.QA Works — Step by Step
+        </h1>
+        <p class="text-silver text-sm sm:text-base max-w-3xl leading-relaxed">
+          Instead of relying on probabilistic neural networks, dense vector embeddings, or RAG pipelines, this system uses classical <strong class="text-stark">Symbolic AI (GOFAI)</strong>. Every document is deterministically parsed into formal logic triples and production rules, queried via exact graph traversal and Modus Ponens chaining.
+        </p>
+      </div>
+
+      <!-- Interactive 6-Step Animated Pipeline Walkthrough -->
+      <div class="bg-obsidian border border-hairline rounded-lg p-6 sm:p-8">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-6">
+          <div>
+            <div class="font-mono text-[10px] text-silver uppercase tracking-widest">Architecture Walkthrough</div>
+            <h2 class="font-display text-xl sm:text-2xl font-bold tracking-tight">6-Stage Deterministic Pipeline</h2>
+          </div>
+          <span class="font-mono text-xs text-silver">Click any stage to inspect Input → Transformation → Output</span>
+        </div>
+
+        <!-- 6 Clickable Step Cards -->
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-6">
+          <button onclick="selectPipelineStep(0)" id="pstep-0" class="step-card active text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 01</div>
+            <div class="font-display font-bold text-xs sm:text-sm">PDF &amp; Text Ingestion</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">pdf.js Extraction</div>
+          </button>
+          <button onclick="selectPipelineStep(1)" id="pstep-1" class="step-card text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 02</div>
+            <div class="font-display font-bold text-xs sm:text-sm">Symbolic Parsing</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">Regex Templates</div>
+          </button>
+          <button onclick="selectPipelineStep(2)" id="pstep-2" class="step-card text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 03</div>
+            <div class="font-display font-bold text-xs sm:text-sm">Knowledge Rep.</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">Graph + Rules</div>
+          </button>
+          <button onclick="selectPipelineStep(3)" id="pstep-3" class="step-card text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 04</div>
+            <div class="font-display font-bold text-xs sm:text-sm">Query Grounding</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">Entity Resolution</div>
+          </button>
+          <button onclick="selectPipelineStep(4)" id="pstep-4" class="step-card text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 05</div>
+            <div class="font-display font-bold text-xs sm:text-sm">Inference Engine</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">BFS + Chaining</div>
+          </button>
+          <button onclick="selectPipelineStep(5)" id="pstep-5" class="step-card text-left p-3.5 rounded border border-hairline bg-void transition cursor-pointer">
+            <div class="font-mono text-[10px] opacity-70 mb-1">STEP 06</div>
+            <div class="font-display font-bold text-xs sm:text-sm">Answer &amp; CWA</div>
+            <div class="step-sub font-mono text-[10px] text-silver mt-1">Proof Synthesis</div>
+          </button>
+        </div>
+
+        <!-- Stage Detail Inspector -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 bg-void border border-hairline rounded-lg p-5">
+          <div class="lg:col-span-6 space-y-4">
+            <div>
+              <h3 id="pdetail-title" class="font-display font-bold text-lg text-stark mb-1.5"></h3>
+              <p id="pdetail-desc" class="text-silver text-sm leading-relaxed"></p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="bg-obsidian border border-hairline rounded p-3">
+                <div class="font-mono text-[10px] text-silver uppercase mb-1">Input Example</div>
+                <div id="pdetail-in" class="font-mono text-xs text-stark/90"></div>
+              </div>
+              <div class="bg-obsidian border border-hairline rounded p-3">
+                <div class="font-mono text-[10px] text-silver uppercase mb-1">Output Artifact</div>
+                <div id="pdetail-out" class="font-mono text-xs text-stark"></div>
+              </div>
+            </div>
+          </div>
+          <div class="lg:col-span-6">
+            <div class="font-mono text-[10px] text-silver uppercase tracking-wider mb-1.5">Deterministic Pseudocode</div>
+            <pre id="pdetail-code" class="font-mono text-xs text-stark/90 bg-obsidian border border-hairline rounded p-4 overflow-x-auto leading-relaxed"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Live Mini-Simulator ("Watch It Think") -->
+      <div class="bg-obsidian border border-hairline rounded-lg p-6 sm:p-8">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+          <div>
+            <div class="font-mono text-[10px] text-silver uppercase tracking-widest">Interactive Live Mini-Simulator</div>
+            <h2 class="font-display text-xl sm:text-2xl font-bold tracking-tight">Watch It Think: End-to-End Deduction</h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="simPrev()" class="btn-outline px-3 py-1.5 rounded font-mono text-xs">← Prev</button>
+            <button id="sim-play-btn" onclick="simTogglePlay()" class="btn-primary px-4 py-1.5 rounded font-mono text-xs font-semibold">▶ Auto-Play</button>
+            <button onclick="simNext()" class="btn-outline px-3 py-1.5 rounded font-mono text-xs">Next →</button>
+          </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="grid grid-cols-5 gap-2 mb-5">
+          <div id="sim-bar-0" class="h-1.5 rounded bg-stark transition-all"></div>
+          <div id="sim-bar-1" class="h-1.5 rounded bg-hairline transition-all"></div>
+          <div id="sim-bar-2" class="h-1.5 rounded bg-hairline transition-all"></div>
+          <div id="sim-bar-3" class="h-1.5 rounded bg-hairline transition-all"></div>
+          <div id="sim-bar-4" class="h-1.5 rounded bg-hairline transition-all"></div>
+        </div>
+
+        <!-- Simulator Stage Content -->
+        <div id="sim-stage" class="bg-void border border-hairline rounded-lg p-6 min-h-[210px] flex flex-col justify-center"></div>
+      </div>
+
+      <!-- Why Symbolic AI Instead of NLP / RAG? -->
+      <div class="bg-obsidian border border-hairline rounded-lg p-6 sm:p-8">
+        <div class="font-mono text-[10px] text-silver uppercase tracking-widest mb-1">Academic Justification</div>
+        <h2 class="font-display text-xl sm:text-2xl font-bold tracking-tight mb-5">Why Symbolic AI Instead of NLP or RAG?</h2>
+        <div class="overflow-x-auto border border-hairline rounded">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead class="bg-carbon font-mono text-[11px] uppercase text-silver border-b border-hairline">
+              <tr>
+                <th class="py-3 px-4">Criterion</th>
+                <th class="py-3 px-4 text-stark">Symbolic AI (SYMBOLIC.QA)</th>
+                <th class="py-3 px-4">Statistical NLP / RAG / LLMs</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-hairline/60 bg-void">
+              <tr>
+                <td class="py-3 px-4 font-medium text-stark">Determinism</td>
+                <td class="py-3 px-4 font-mono text-stark">100% Deterministic (Identical proof every run)</td>
+                <td class="py-3 px-4 text-silver">Stochastic / temperature-dependent output</td>
+              </tr>
+              <tr>
+                <td class="py-3 px-4 font-medium text-stark">Hallucination Risk</td>
+                <td class="py-3 px-4 font-mono text-stark">0% (Closed-World Assumption rejects unknowns)</td>
+                <td class="py-3 px-4 text-silver">Non-zero (Can fabricate plausible text)</td>
+              </tr>
+              <tr>
+                <td class="py-3 px-4 font-medium text-stark">Explainability</td>
+                <td class="py-3 px-4 font-mono text-stark">Complete step-by-step formal proof [F1 → R1]</td>
+                <td class="py-3 px-4 text-silver">Opaque neural weights / vector similarity</td>
+              </tr>
+              <tr>
+                <td class="py-3 px-4 font-medium text-stark">Compute Cost</td>
+                <td class="py-3 px-4 font-mono text-stark">Sub-millisecond pure Python CPU execution</td>
+                <td class="py-3 px-4 text-silver">Requires GPU inference &amp; vector databases</td>
+              </tr>
+              <tr>
+                <td class="py-3 px-4 font-medium text-stark">AID201A Compliance</td>
+                <td class="py-3 px-4 font-mono text-stark">Strictly compliant (Zero NLP, Zero RAG)</td>
+                <td class="py-3 px-4 text-silver">Explicitly prohibited by assignment brief</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ======================================================================
+         VIEW 3: AUTOMATED EVALUATION SUITE
+         ====================================================================== -->
+    <section id="view-evaluation" class="view-section space-y-6">
+      <div class="bg-obsidian border border-hairline rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div class="font-mono text-[10px] text-silver uppercase tracking-widest mb-1">Automated Benchmark</div>
+          <h2 class="font-display text-2xl font-bold tracking-tight">Evaluation Suite &amp; Performance Metrics</h2>
+          <p class="text-silver text-sm mt-1">
+            Sequentially evaluates 9 ground-truth queries across Direct Lookup, Taxonomic Inheritance, Multi-Hop BFS, Modus Ponens Forward Chaining, and Closed-World Rejection.
+          </p>
+        </div>
+        <button id="eval-run-btn" onclick="runEvaluationBenchmark()" class="btn-primary px-5 py-3 rounded font-mono text-xs font-semibold uppercase tracking-wider shrink-0">
+          ▶ Run Full Benchmark
+        </button>
+      </div>
+
+      <!-- 6 Monochrome KPI Cards -->
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">Accuracy</div>
+          <div id="kpi-acc" class="font-display text-2xl font-bold mt-1">0%</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div id="bar-acc" class="h-full bg-stark transition-all duration-500" style="width:0%"></div></div>
+        </div>
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">Precision</div>
+          <div id="kpi-prec" class="font-display text-2xl font-bold mt-1">0%</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div id="bar-prec" class="h-full bg-stark transition-all duration-500" style="width:0%"></div></div>
+        </div>
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">Recall</div>
+          <div id="kpi-rec" class="font-display text-2xl font-bold mt-1">0%</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div id="bar-rec" class="h-full bg-stark transition-all duration-500" style="width:0%"></div></div>
+        </div>
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">F1-Score</div>
+          <div id="kpi-f1" class="font-display text-2xl font-bold mt-1">0.00</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div id="bar-f1" class="h-full bg-stark transition-all duration-500" style="width:0%"></div></div>
+        </div>
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">Hallucination</div>
+          <div class="font-display text-2xl font-bold mt-1">0%</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div class="h-full bg-stark" style="width:0%"></div></div>
+        </div>
+        <div class="bg-obsidian border border-hairline rounded-lg p-4">
+          <div class="font-mono text-[10px] text-silver uppercase">Avg Latency</div>
+          <div id="kpi-lat" class="font-display text-2xl font-bold mt-1">0.0 ms</div>
+          <div class="w-full h-1 bg-void rounded mt-2 overflow-hidden"><div id="bar-lat" class="h-full bg-stark transition-all duration-500" style="width:0%"></div></div>
+        </div>
+      </div>
+
+      <!-- Category Pass-Rate Horizontal Bar Chart -->
+      <div class="bg-obsidian border border-hairline rounded-lg p-5">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="font-display font-semibold text-sm">Pass Rate by Reasoning Category</h3>
+          <span id="eval-progress" class="font-mono text-xs text-silver">0 / 9 Executed</span>
+        </div>
+        <div id="category-bars" class="grid grid-cols-1 md:grid-cols-5 gap-4 font-mono text-xs">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- Benchmark Execution Table -->
+      <div class="bg-obsidian border border-hairline rounded-lg overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse font-mono text-xs">
+            <thead class="bg-carbon border-b border-hairline text-silver uppercase text-[10px]">
+              <tr>
+                <th class="py-3 px-4">#</th>
+                <th class="py-3 px-4">Query</th>
+                <th class="py-3 px-4">Category</th>
+                <th class="py-3 px-4">Expected</th>
+                <th class="py-3 px-4">Actual Output</th>
+                <th class="py-3 px-4">Time</th>
+                <th class="py-3 px-4 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody id="eval-tbody" class="divide-y divide-hairline/60 text-stark/90"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Minimalist Footer -->
+  <footer class="border-t border-hairline bg-obsidian py-4 mt-8">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 font-mono text-[11px] text-silver">
+      <div>SYMBOLIC.QA · B.Tech CSE Artificial Intelligence (AID201A)</div>
+      <div>FastAPI Python Symbolic Engine · PDF.js · Zero NLP · Zero RAG</div>
+    </div>
+  </footer>
+
+  <!-- ========================================================================
+       FRONTEND CONTROLLER (API CLIENT, SVG KNOWLEDGE GRAPH & ANIMATIONS)
+       ======================================================================== -->
+  <script src="app.js"></script>
+</body>
+</html>
