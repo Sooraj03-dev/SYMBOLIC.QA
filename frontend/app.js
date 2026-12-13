@@ -795,42 +795,42 @@ const PIPELINE_STEPS = [
     desc: 'Reads raw text from .TXT files or extracts text across every page of uploaded .PDF documents via PDF.js, then sends the document stream to the Python FastAPI backend for sentence segmentation.',
     inEx: 'Uploaded "policy.pdf" (3 pages) → POST /api/kb/build',
     outEx: '["AID201A is a Core AI Course.", "IF Attendance < 75% THEN Detained."]',
-    code: `async function extractPDF(file) {\n  const pdf = await pdfjsLib.getDocument(buffer).promise;\n  for (let p = 1; p <= pdf.numPages; p++) {\n    const content = await (await pdf.getPage(p)).getTextContent();\n    pages.push(content.items.map(i => i.str).join(' '));\n  }\n  return apiFetch('/api/kb/build', { method: 'POST', body: ... });\n}`
+    code: `@router.post("/api/kb/build", response_model=KBResponse)\ndef build_kb(payload: KBBuildRequest) -> KBResponse:\n    text = (\n        normalize_pdf_text(payload.text)\n        if payload.normalize_pdf else payload.text\n    )\n    lines = segment_text(text)\n    return kb_store.build_kb(text, source_name=payload.source_name)`
   },
   {
     title: 'Step 02 — Deterministic Symbolic Parsing',
     desc: 'Python backend applies ordered regular-expression grammatical templates (zero NLP/ML) to classify each sentence as either a Subject-Predicate-Object fact triple or an IF-THEN production rule.',
     inEx: '"Core AI Course requires Data Structures."',
     outEx: 'Fact [F4]: (Core AI Course, requires, Data Structures)',
-    code: `for line in segment_text(raw_text):\n    if rule_match := RULE_PATTERN.match(line):\n        rules.append(ProductionRule(id, cond, conc))\n    else:\n        for pattern, pred in PREDICATE_PATTERNS:\n            if m := pattern.match(line):\n                add_fact(m[1], pred, m[2])`
+    code: `for line in segment_text(raw_text):\n    clean_line = line.rstrip(".").strip()\n    if rule_match := RULE_PATTERN.match(clean_line):\n        rules.append(ProductionRule(id=f"R{r_id}", ...))\n        continue\n    for pattern, predicate in PREDICATE_PATTERNS:\n        if m := pattern.match(clean_line):\n            add_fact(m.group(1), predicate, m.group(2))\n            break`
   },
   {
     title: 'Step 03 — Knowledge Representation',
     desc: 'Indexes extracted facts in Python into a Directed Labeled Graph (adjacency list) for fast multi-hop traversal and stores conditional logic in a Horn-Clause Rule Base.',
     inEx: 'List[FactTriple] + List[ProductionRule]',
     outEx: 'Graph Adjacency Map + Force-Directed / Hierarchical SVG',
-    code: `adj.setdefault(subject, []).append(\n    AdjacencyEdge(predicate=pred, object=obj, factId=fid)\n)\nin_degree[obj] += 1\nout_degree[subject] += 1`
+    code: `adj.setdefault(subj, []).append(\n    AdjacencyEdge(predicate=predicate, object=obj, factId=fact_id)\n)\nout_degree[subj] = out_degree.get(subj, 0) + 1\nin_degree[obj] = in_degree.get(obj, 0) + 1`
   },
   {
     title: 'Step 04 — Query Analysis & Entity Grounding',
     desc: 'Matches the user question sent to POST /api/query against formal query templates (Lookup, Inheritance, Forward Chaining, Profile) and resolves entity strings against known Knowledge Base nodes.',
     inEx: '"What does AID201A require?"',
     outEx: 'Goal: Traverse(Subject="AID201A", Pred="requires*", Inherit="is_a")',
-    code: `entity = SymbolicInferenceEngine.resolve_entity(kb, raw)\nresponse = engine.execute(kb, query_text, strategy)`
+    code: `normalized_q = query_text.strip().rstrip("?").strip()\nentity = SymbolicInferenceEngine.resolve_entity(kb, raw)\nif match := WHAT_DOES_PATTERN.match(normalized_q):\n    return self._dispatch_what_does(kb, normalized_q, t0, trace)`
   },
   {
     title: 'Step 05 — Symbolic Inference Engine',
     desc: 'Executes Breadth-First Search (BFS) in Python for shortest-path multi-hop chains, propagates properties across is_a taxonomic links, and fires Modus Ponens rules until fixpoint.',
     inEx: 'Goal + Knowledge Base (Graph + Rules)',
     outEx: 'Proven Targets + Exact Fact/Rule Citations [F3, F4, F5]',
-    code: `while queue:\n    node, depth, pending_inh, flag = queue.popleft()\n    for edge in kb.adj.get(node, []):\n        if edge.predicate == target_pred: collect(edge.object)\n        elif edge.predicate == "is_a": queue.append((edge.object, ...))`
+    code: `queue = deque([(start, 0, [], False)])\nwhile queue:\n    node, depth, pending_inh, inh_flag = queue.popleft()\n    for edge in kb.adj.get(node, []):\n        if edge.predicate == target_pred:\n            collect_target(edge.object, pending_inh, fact)\n        elif edge.predicate == "is_a":\n            queue.append((edge.object, depth + 1, [*pending_inh, fact], True))`
   },
   {
     title: 'Step 06 — Grounded Answer & Closed-World Verification',
     desc: 'Synthesizes the proven logical conclusion using deterministic templates with citations. If no proof exists, explicitly rejects the query under the Closed-World Assumption (0% hallucination).',
     inEx: 'QueryResponse { proven, citations, depth }',
     outEx: '"AID201A requires: Data Structures, Programming Fundamentals." [F3, F4, F5]',
-    code: `if proven:\n    return QueryResponse(proven=True, answer=..., citations=...)\nreturn self._cwa_rejection(query_text, t0, trace)`
+    code: `if proven:\n    return QueryResponse(\n        proven=True,\n        answer=f"{subj} {pred.replace('_', ' ')}: {', '.join(targets)}.",\n        citations=citations,\n    )\nreturn self._cwa_rejection(query_text, t0, trace)`
   }
 ];
 
