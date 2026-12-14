@@ -83,6 +83,11 @@ def create_app() -> FastAPI:
             """Serve the frontend script at root for relative script resolution."""
             return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
 
+        @app.get("/graph3d.js", include_in_schema=False)
+        def serve_graph3d_js() -> FileResponse:
+            """Serve the Three.js 3D graph & boot preloader module at root."""
+            return FileResponse(FRONTEND_DIR / "graph3d.js", media_type="application/javascript")
+
     return app
 
 

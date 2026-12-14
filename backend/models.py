@@ -203,6 +203,16 @@ class EvalRunResponse(BaseModel):
     results: List[EvalCaseResult]
 
 
+class KBSearchResponse(BaseModel):
+    """Unified ranked search results across facts, rules, and entities."""
+
+    query: str
+    total_matches: int
+    facts: List[FactTriple]
+    rules: List[ProductionRule]
+    entities: List[str]
+
+
 class HealthResponse(BaseModel):
     """Service health and active Knowledge Base summary."""
 

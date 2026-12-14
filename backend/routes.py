@@ -10,12 +10,14 @@ from .models import (
     HealthResponse,
     KBBuildRequest,
     KBResponse,
+    KBSearchResponse,
     PresetInfo,
     ProductionRule,
     QueryRequest,
     QueryResponse,
 )
 from .presets import EVAL_CASES, PRESETS
+from .search import search_entities, search_facts, search_rules
 from .state import kb_store
 
 router = APIRouter(prefix="/api", tags=["Symbolic QA"])
@@ -100,46 +102,78 @@ def get_kb() -> KBResponse:
 @router.get(
     "/kb/facts",
     response_model=List[FactTriple],
-    summary="Filter extracted fact triples",
+    summary="Filter and rank extracted fact triples",
 )
 def list_facts(
-    q: Optional[str] = Query(default=None, description="Case-insensitive filter substring."),
+    q: Optional[str] = Query(
+        default=None,
+        description="Deterministic multi-term or field-qualified filter (e.g., 'subj:AID201A', 'pred:requires').",
+    ),
 ) -> List[FactTriple]:
-    """Return extracted fact triples, optionally filtered by ID, subject, predicate, or object.
+    """Return extracted fact triples, optionally filtered and ranked by query terms.
 
     Args:
-        q: Optional search filter substring.
+        q: Optional search query supporting multi-term AND, quoted phrases,
+            exclusions (`-term`), and qualifiers (`id:`, `subj:`, `pred:`, `obj:`).
 
     Returns:
-        Matching list of `FactTriple` entries.
+        Matching list of `FactTriple` entries ordered by relevance.
     """
     kb = kb_store.get_raw_kb()
     if not q or not q.strip():
         return kb.facts
-
-    needle = q.strip().lower()
-    return [
-        fact
-        for fact in kb.facts
-        if needle in fact.id.lower()
-        or needle in fact.subject.lower()
-        or needle in fact.predicate.lower()
-        or needle in fact.object.lower()
-    ]
+    return search_facts(kb, q)
 
 
 @router.get(
     "/kb/rules",
     response_model=List[ProductionRule],
-    summary="List extracted production rules",
+    summary="List or filter extracted production rules",
 )
-def list_rules() -> List[ProductionRule]:
-    """Return all Horn-clause IF-THEN production rules in the active KB.
+def list_rules(
+    q: Optional[str] = Query(
+        default=None,
+        description="Optional deterministic filter (e.g., 'if:Attendance', 'then:Detained').",
+    ),
+) -> List[ProductionRule]:
+    """Return Horn-clause IF-THEN production rules, optionally filtered by query terms.
+
+    Args:
+        q: Optional search query supporting multi-term AND and qualifiers
+            (`id:`, `if:`/`cond:`, `then:`/`conc:`).
 
     Returns:
-        List of `ProductionRule` objects.
+        Matching list of `ProductionRule` objects ordered by relevance.
     """
-    return kb_store.get_raw_kb().rules
+    kb = kb_store.get_raw_kb()
+    if not q or not q.strip():
+        return kb.rules
+    return search_rules(kb, q)
+
+
+@router.get(
+    "/kb/search",
+    response_model=KBSearchResponse,
+    summary="Unified symbolic search across facts, rules, and entities",
+)
+def search_kb(
+    q: str = Query(..., min_length=1, description="Search query string."),
+) -> KBSearchResponse:
+    """Search facts, production rules, and canonical entities deterministically."""
+    cleaned = q.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Search query must not be empty.")
+    kb = kb_store.get_raw_kb()
+    facts = search_facts(kb, cleaned)
+    rules = search_rules(kb, cleaned)
+    entities = search_entities(kb, cleaned)
+    return KBSearchResponse(
+        query=cleaned,
+        total_matches=len(facts) + len(rules) + len(entities),
+        facts=facts,
+        rules=rules,
+        entities=entities,
+    )
 
 
 @router.post(

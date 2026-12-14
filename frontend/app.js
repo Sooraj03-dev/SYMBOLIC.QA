@@ -32,9 +32,13 @@ let KB = {
 };
 
 let factsFilterSeq = 0;
+let factsFilterTimer = null;
+let rulesFilterSeq = 0;
+let rulesFilterTimer = null;
 
 // Graph Engine State
 const G = {
+  mode: (typeof Graph3D !== 'undefined' && Graph3D.isSupported()) ? '3d' : '2d',
   layout: 'force',          // 'force' | 'hierarchical' | 'circular'
   showLabels: true,
   nodes: [],                // { id, x, y, vx, vy, isRoot }
@@ -46,10 +50,16 @@ const G = {
   panning: false,
   panStart: { x: 0, y: 0 },
   dragNode: null,
+  dragMoved: false,
+  panMoved: false,
+  hoverNodeId: null,
+  userInteracted: false,
+  fullscreen: false,
   simRunning: false,
   simFrame: null,
   activeNodes: new Set(),
   activeEdges: new Set(),
+  searchMatches: new Set(),
   activePathOrder: []
 };
 
@@ -88,6 +98,26 @@ async function apiFetch(path, options = {}) {
   return response.json();
 }
 
+function animateCounter(id, targetValue) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const start = parseInt(el.textContent, 10) || 0;
+  const target = Number(targetValue) || 0;
+  if (start === target) {
+    el.textContent = target;
+    return;
+  }
+  const duration = 280;
+  const t0 = performance.now();
+  function tick(now) {
+    const p = Math.min(1, (now - t0) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = Math.round(start + (target - start) * eased);
+    if (p < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
 function applyKBResponse(data, updateTextarea = false) {
   KB = {
     facts: data.facts || [],
@@ -103,11 +133,11 @@ function applyKBResponse(data, updateTextarea = false) {
     document.getElementById('doc-textarea').value = data.raw_text;
   }
 
-  document.getElementById('hdr-facts').textContent = KB.facts.length;
-  document.getElementById('hdr-rules').textContent = KB.rules.length;
-  document.getElementById('hdr-entities').textContent = KB.entities.length;
-  document.getElementById('count-facts').textContent = KB.facts.length;
-  document.getElementById('count-rules').textContent = KB.rules.length;
+  animateCounter('hdr-facts', KB.facts.length);
+  animateCounter('hdr-rules', KB.rules.length);
+  animateCounter('hdr-entities', KB.entities.length);
+  animateCounter('count-facts', KB.facts.length);
+  animateCounter('count-rules', KB.rules.length);
 
   const suffix = KB.graph.truncated ? ' (graph capped at 28 nodes)' : '';
   document.getElementById('parse-feedback').textContent =
@@ -198,10 +228,16 @@ async function processUploadedFile(file) {
 /* ============================================================================
    4. KNOWLEDGE BASE BUILDING & PRESET LOADING
    ============================================================================ */
+function setGraphLoading(isLoading) {
+  const bar = document.getElementById('graph-loading-bar');
+  if (bar) bar.classList.toggle('hidden', !isLoading);
+}
+
 async function buildKnowledgeBase() {
   const text = document.getElementById('doc-textarea').value;
   const feedbackEl = document.getElementById('parse-feedback');
   feedbackEl.textContent = 'Parsing via FastAPI backend...';
+  setGraphLoading(true);
 
   try {
     const data = await apiFetch('/api/kb/build', {
@@ -216,6 +252,8 @@ async function buildKnowledgeBase() {
     applyKBResponse(data, false);
   } catch (err) {
     feedbackEl.textContent = `Build error: ${err.message}`;
+  } finally {
+    setGraphLoading(false);
   }
 }
 
@@ -226,6 +264,7 @@ async function loadPreset(key) {
   if (activeBtn) activeBtn.classList.add('active');
 
   document.getElementById('parse-feedback').textContent = 'Loading preset from backend...';
+  setGraphLoading(true);
 
   try {
     const data = await apiFetch(`/api/presets/${encodeURIComponent(key)}/load`, {
@@ -234,6 +273,8 @@ async function loadPreset(key) {
     applyKBResponse(data, true);
   } catch (err) {
     document.getElementById('parse-feedback').textContent = `Preset error: ${err.message}`;
+  } finally {
+    setGraphLoading(false);
   }
 }
 
@@ -269,15 +310,114 @@ function askSuggested(q) {
 /* ============================================================================
    5. INTERACTIVE KNOWLEDGE GRAPH (FORCE, HIERARCHICAL, CIRCULAR + PARTICLES)
    ============================================================================ */
-function initGraphData(graphPayload) {
+function getSvgDimensions() {
   const svg = document.getElementById('kg-svg');
-  const rect = svg.getBoundingClientRect();
-  const w = rect.width || 660;
-  const h = rect.height || 400;
+  const rect = svg ? svg.getBoundingClientRect() : null;
+  return {
+    w: (rect && rect.width) ? rect.width : 660,
+    h: (rect && rect.height) ? rect.height : 440
+  };
+}
+
+function updateGraphHUD() {
+  const hud = document.getElementById('graph-hud');
+  if (hud) {
+    const zoomPct = (G.mode === '3d' && typeof Graph3D !== 'undefined')
+      ? Graph3D.getZoomPercent()
+      : Math.round(G.scale * 100);
+    hud.textContent = `${G.nodes.length} nodes · ${G.edges.length} edges · ${zoomPct}%`;
+  }
+  const clearBtn = document.getElementById('btn-clear-path');
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', G.activeNodes.size === 0 && G.activeEdges.size === 0);
+  }
+}
+
+function setGraphMode(mode, shouldSync = true) {
+  if (mode === '3d' && (typeof Graph3D === 'undefined' || !Graph3D.isSupported())) {
+    mode = '2d';
+  }
+  G.mode = mode;
+
+  const is3D = mode === '3d';
+  const box3d = document.getElementById('kg-3d-container');
+  const svg2d = document.getElementById('kg-svg');
+  const btn3d = document.getElementById('mode-3d');
+  const btn2d = document.getElementById('mode-2d');
+  const spinBtn = document.getElementById('btn-3d-spin');
+  const hint = document.getElementById('graph-controls-hint');
+
+  if (box3d) box3d.classList.toggle('hidden', !is3D);
+  if (svg2d) svg2d.classList.toggle('hidden', is3D);
+  if (spinBtn) spinBtn.classList.toggle('hidden', !is3D);
+  if (btn3d) {
+    btn3d.className = is3D
+      ? 'mode-btn px-2 py-0.5 rounded font-mono text-[10px] bg-stark text-void font-bold transition'
+      : 'mode-btn px-2 py-0.5 rounded font-mono text-[10px] text-silver hover:text-stark transition';
+  }
+  if (btn2d) {
+    btn2d.className = !is3D
+      ? 'mode-btn px-2 py-0.5 rounded font-mono text-[10px] bg-stark text-void font-bold transition'
+      : 'mode-btn px-2 py-0.5 rounded font-mono text-[10px] text-silver hover:text-stark transition';
+  }
+  if (hint) {
+    hint.textContent = is3D
+      ? 'Drag to orbit · Shift+Drag to pan · Scroll to zoom · Click node to inspect'
+      : 'Hover node to trace · Drag nodes · Scroll to zoom · Drag canvas to pan';
+  }
+
+  if (!shouldSync) return;
+
+  if (is3D) {
+    stopForceSimulation();
+    Graph3D.resize();
+    Graph3D.syncFromGraph(G.layout);
+  } else {
+    if (G.layout === 'force') startForceSimulation();
+    else applyStaticLayout(G.layout);
+  }
+  updateGraphHUD();
+}
+
+function toggle3DSpin() {
+  if (typeof Graph3D === 'undefined') return;
+  const active = Graph3D.toggleSpin();
+  const btn = document.getElementById('btn-3d-spin');
+  if (btn) btn.classList.toggle('active', active);
+}
+
+function exportGraphDiagram() {
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.exportPNG();
+  } else {
+    exportGraphSVG();
+  }
+}
+
+function applyViewportTransform() {
+  const vp = document.getElementById('kg-viewport');
+  if (vp) vp.setAttribute('transform', `translate(${G.tx}, ${G.ty}) scale(${G.scale})`);
+  updateGraphHUD();
+}
+
+function initGraphData(graphPayload) {
+  const { w, h } = getSvgDimensions();
 
   G.activeNodes.clear();
   G.activeEdges.clear();
+  G.searchMatches.clear();
+  G.hoverNodeId = null;
+  G.userInteracted = false;
   G.activePathOrder = [];
+  const graphSearchEl = document.getElementById('graph-search');
+  if (graphSearchEl && graphSearchEl.value.trim()) {
+    setTimeout(() => handleGraphSearchInput(), 0);
+  } else {
+    const cnt = document.getElementById('graph-search-count');
+    if (cnt) cnt.textContent = '';
+    const clr = document.getElementById('graph-search-clear');
+    if (clr) clr.classList.add('hidden');
+  }
   closeNodeInspector();
 
   const graphNodes = (graphPayload && graphPayload.nodes)
@@ -291,16 +431,26 @@ function initGraphData(graphPayload) {
     ? graphPayload.edges
     : [];
 
+  const degCount = {};
+  graphEdges.forEach(e => {
+    degCount[e.source] = (degCount[e.source] || 0) + 1;
+    degCount[e.target] = (degCount[e.target] || 0) + 1;
+  });
+
   G.nodes = graphNodes.map((nodeMeta, i) => {
     const angle = (2 * Math.PI * i) / Math.max(1, graphNodes.length);
-    const r = Math.min(w, h) * 0.32;
+    const r = Math.min(w, h) * 0.34;
+    const deg = degCount[nodeMeta.id] || 0;
+    const isRoot = Boolean(nodeMeta.isRoot);
     return {
       id: nodeMeta.id,
-      x: w / 2 + r * Math.cos(angle) + (Math.random() - 0.5) * 20,
-      y: h / 2 + r * Math.sin(angle) + (Math.random() - 0.5) * 20,
+      x: w / 2 + r * Math.cos(angle) + (Math.random() - 0.5) * 18,
+      y: h / 2 + r * Math.sin(angle) + (Math.random() - 0.5) * 18,
       vx: 0,
       vy: 0,
-      isRoot: Boolean(nodeMeta.isRoot)
+      isRoot,
+      degree: deg,
+      radius: Math.min(19, Math.max(isRoot ? 15 : 12, 11 + Math.floor(deg * 0.9)))
     };
   });
 
@@ -318,17 +468,25 @@ function initGraphData(graphPayload) {
   G.tx = 0;
   G.ty = 0;
 
-  if (G.layout === 'force') {
-    startForceSimulation();
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined' && Graph3D.syncFromGraph(G.layout)) {
+    stopForceSimulation();
+    updateGraphHUD();
   } else {
-    applyStaticLayout(G.layout);
+    G.mode = '2d';
+    setGraphMode('2d');
   }
 }
 
 function setGraphLayout(layout) {
   G.layout = layout;
+  G.userInteracted = false;
   document.querySelectorAll('.layout-btn').forEach(b => b.classList.remove('active'));
   document.getElementById(`layout-${layout}`).classList.add('active');
+
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.setLayout(layout);
+    return;
+  }
 
   if (layout === 'force') {
     startForceSimulation();
@@ -339,49 +497,117 @@ function setGraphLayout(layout) {
 }
 
 function applyStaticLayout(type) {
-  const svg = document.getElementById('kg-svg');
-  const rect = svg.getBoundingClientRect();
-  const w = rect.width || 660;
-  const h = rect.height || 400;
+  const { w, h } = getSvgDimensions();
+  if (!G.nodes.length) {
+    renderSVG();
+    return;
+  }
 
   if (type === 'circular') {
-    const r = Math.min(w, h) * 0.37;
-    G.nodes.forEach((n, i) => {
-      const angle = (2 * Math.PI * i) / Math.max(1, G.nodes.length) - Math.PI / 2;
+    const r = Math.max(Math.min(w, h) * 0.38, G.nodes.length * 14);
+    // Order nodes by BFS traversal so connected entities sit adjacent around the ring
+    const ordered = [];
+    const seen = new Set();
+    const adjUndir = {};
+    G.edges.forEach(e => {
+      (adjUndir[e.source] = adjUndir[e.source] || []).push(e.target);
+      (adjUndir[e.target] = adjUndir[e.target] || []).push(e.source);
+    });
+    const seeds = [...G.nodes].sort((a, b) => (b.isRoot - a.isRoot) || (b.degree - a.degree));
+    for (const seed of seeds) {
+      if (seen.has(seed.id)) continue;
+      const q = [seed.id];
+      seen.add(seed.id);
+      while (q.length) {
+        const cur = q.shift();
+        ordered.push(cur);
+        for (const nxt of (adjUndir[cur] || [])) {
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+    }
+    ordered.forEach((id, i) => {
+      const n = G.nodeMap[id];
+      if (!n) return;
+      const angle = (2 * Math.PI * i) / Math.max(1, ordered.length) - Math.PI / 2;
       n.x = w / 2 + r * Math.cos(angle);
       n.y = h / 2 + r * Math.sin(angle);
     });
   } else if (type === 'hierarchical') {
-    const layers = {};
-    const visited = new Set();
-    const roots = G.nodes.filter(n => n.isRoot);
-    const queue = (roots.length ? roots : G.nodes.slice(0, 1)).map(n => ({ id: n.id, depth: 0 }));
-
-    while (queue.length > 0) {
-      const { id, depth } = queue.shift();
-      if (visited.has(id)) continue;
-      visited.add(id);
-      if (!layers[depth]) layers[depth] = [];
-      layers[depth].push(id);
-
-      G.edges.filter(e => e.source === id).forEach(e => {
-        if (!visited.has(e.target)) queue.push({ id: e.target, depth: depth + 1 });
-      });
-    }
+    // Longest-path DAG layering across all connected components with cycle guard
+    const outMap = {};
+    const inMap = {};
+    const inDeg = {};
     G.nodes.forEach(n => {
-      if (!visited.has(n.id)) {
-        if (!layers[0]) layers[0] = [];
-        layers[0].push(n.id);
+      outMap[n.id] = [];
+      inMap[n.id] = [];
+      inDeg[n.id] = 0;
+    });
+    G.edges.forEach(e => {
+      if (outMap[e.source] && inMap[e.target]) {
+        outMap[e.source].push(e.target);
+        inMap[e.target].push(e.source);
+        inDeg[e.target]++;
       }
     });
 
-    const depthKeys = Object.keys(layers).map(Number);
-    const maxD = Math.max(1, depthKeys.length - 1);
-    depthKeys.forEach(d => {
+    const depth = {};
+    G.nodes.forEach(n => { depth[n.id] = 0; });
+    const remaining = new Set(G.nodes.map(n => n.id));
+    const q = G.nodes.filter(n => inDeg[n.id] === 0).map(n => n.id);
+
+    while (remaining.size > 0) {
+      if (!q.length) {
+        // Break cycles deterministically by choosing lowest remaining in-degree node
+        const nextSeed = Array.from(remaining).sort((a, b) => inDeg[a] - inDeg[b])[0];
+        q.push(nextSeed);
+      }
+      const cur = q.shift();
+      if (!remaining.has(cur)) continue;
+      remaining.delete(cur);
+      for (const nxt of (outMap[cur] || [])) {
+        if (remaining.has(nxt)) {
+          depth[nxt] = Math.max(depth[nxt], depth[cur] + 1);
+          inDeg[nxt]--;
+          if (inDeg[nxt] <= 0) q.push(nxt);
+        }
+      }
+    }
+
+    const layers = {};
+    G.nodes.forEach(n => {
+      const d = depth[n.id] || 0;
+      (layers[d] = layers[d] || []).push(n.id);
+    });
+
+    const depthKeys = Object.keys(layers).map(Number).sort((a, b) => a - b);
+    const layerSpacingY = Math.max(95, (h - 110) / Math.max(1, depthKeys.length - 1));
+    const xPos = {};
+
+    depthKeys.forEach((d, layerIdx) => {
       const row = layers[d];
-      const y = 65 + (d / Math.max(1, maxD)) * (h - 130);
+      if (layerIdx > 0) {
+        // Barycenter sort by average parent X position to reduce edge crossings
+        row.sort((a, b) => {
+          const avg = id => {
+            const parents = inMap[id].filter(p => xPos[p] !== undefined);
+            if (!parents.length) return 0;
+            return parents.reduce((s, p) => s + xPos[p], 0) / parents.length;
+          };
+          return avg(a) - avg(b);
+        });
+      }
+      const colSpacing = Math.max(135, (w - 100) / Math.max(1, row.length));
+      const rowWidth = (row.length - 1) * colSpacing;
+      const startX = w / 2 - rowWidth / 2;
+      const y = 60 + layerIdx * layerSpacingY;
+
       row.forEach((id, idx) => {
-        const x = ((idx + 1) / (row.length + 1)) * (w - 80) + 40;
+        const x = startX + idx * colSpacing;
+        xPos[id] = x;
         if (G.nodeMap[id]) {
           G.nodeMap[id].x = x;
           G.nodeMap[id].y = y;
@@ -389,7 +615,9 @@ function applyStaticLayout(type) {
       });
     });
   }
+
   renderSVG();
+  fitGraphToView(false);
 }
 
 function stopForceSimulation() {
@@ -398,6 +626,15 @@ function stopForceSimulation() {
 }
 
 function rerunPhysics() {
+  G.userInteracted = false;
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    if (G.layout !== 'force') {
+      setGraphLayout('force');
+    } else {
+      Graph3D.syncFromGraph('force');
+    }
+    return;
+  }
   if (G.layout !== 'force') setGraphLayout('force');
   else startForceSimulation();
 }
@@ -407,10 +644,12 @@ function startForceSimulation() {
   G.simRunning = true;
   let ticks = 0;
 
-  const svg = document.getElementById('kg-svg');
-  const rect = svg.getBoundingClientRect();
-  const cx = (rect.width || 660) / 2;
-  const cy = (rect.height || 400) / 2;
+  const { w, h } = getSvgDimensions();
+  const cx = w / 2;
+  const cy = h / 2;
+  const nodeCount = Math.max(1, G.nodes.length);
+  const repulsionK = nodeCount > 14 ? 4600 : 3800;
+  const idealEdgeLen = nodeCount > 14 ? 155 : 140;
 
   function step() {
     if (!G.simRunning) return;
@@ -420,9 +659,11 @@ function startForceSimulation() {
       for (let j = i + 1; j < G.nodes.length; j++) {
         const a = G.nodes[i], b = G.nodes[j];
         const dx = b.x - a.x, dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const force = 2600 / (dist * dist);
-        const fx = (dx / dist) * force;
+        const dist = Math.max(24, Math.hypot(dx, dy));
+        const force = repulsionK / (dist * dist);
+        // Extra horizontal spacing penalty when labels are vertically close
+        const labelPad = (Math.abs(dy) < 34 && Math.abs(dx) < 110) ? 1.45 : 1;
+        const fx = (dx / dist) * force * labelPad;
         const fy = (dy / dist) * force;
         a.vx -= fx; a.vy -= fy;
         b.vx += fx; b.vy += fy;
@@ -434,8 +675,7 @@ function startForceSimulation() {
       if (!a || !b) continue;
       const dx = b.x - a.x, dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const ideal = 125;
-      const force = (dist - ideal) * 0.035;
+      const force = (dist - idealEdgeLen) * 0.036;
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
       a.vx += fx; a.vy += fy;
@@ -444,23 +684,102 @@ function startForceSimulation() {
 
     for (const n of G.nodes) {
       if (G.dragNode === n) continue;
-      n.vx += (cx - n.x) * 0.008;
-      n.vy += (cy - n.y) * 0.008;
-      n.vx *= 0.84;
-      n.vy *= 0.84;
+      n.vx += (cx - n.x) * 0.011;
+      n.vy += (cy - n.y) * 0.013;
+      n.vx *= 0.82;
+      n.vy *= 0.82;
       n.x += n.vx;
       n.y += n.vy;
     }
 
     renderSVG();
 
-    if (ticks < 160 || G.dragNode) {
+    if (ticks < 150 || G.dragNode) {
       G.simFrame = requestAnimationFrame(step);
     } else {
       G.simRunning = false;
+      if (!G.userInteracted) {
+        fitGraphToView(false);
+      }
     }
   }
   step();
+}
+
+function buildEdgeCurveData() {
+  const pairGroups = {};
+  G.edges.forEach((e, idx) => {
+    const key = e.source < e.target ? `${e.source}||${e.target}` : `${e.target}||${e.source}`;
+    (pairGroups[key] = pairGroups[key] || []).push(idx);
+  });
+
+  const offsets = new Array(G.edges.length).fill(0);
+  Object.values(pairGroups).forEach(indices => {
+    const count = indices.length;
+    if (count === 1) {
+      offsets[indices[0]] = 0;
+      return;
+    }
+    indices.forEach((edgeIdx, k) => {
+      const step = Math.floor(k / 2) + 1;
+      const sign = k % 2 === 0 ? 1 : -1;
+      offsets[edgeIdx] = sign * step * 32;
+    });
+  });
+  return offsets;
+}
+
+function applyHoverHighlight(hoverId) {
+  G.hoverNodeId = hoverId;
+  const svg = document.getElementById('kg-svg');
+  if (!svg) return;
+
+  const hasSearch = Boolean((document.getElementById('graph-search')?.value || '').trim());
+  const hasActive = G.activeNodes.size > 0;
+  const neighbors = new Set();
+
+  if (hoverId) {
+    neighbors.add(hoverId);
+    G.edges.forEach(e => {
+      if (e.source === hoverId) neighbors.add(e.target);
+      if (e.target === hoverId) neighbors.add(e.source);
+    });
+  }
+
+  svg.querySelectorAll('[data-node-id]').forEach(el => {
+    const id = el.getAttribute('data-node-id');
+    const isLit = G.activeNodes.has(id);
+    const isMatch = hasSearch && G.searchMatches.has(id);
+
+    let op = '1';
+    if (hoverId) {
+      op = (neighbors.has(id) || isLit) ? '1' : '0.18';
+    } else if (hasSearch) {
+      op = (isMatch || isLit) ? '1' : '0.22';
+    } else if (hasActive) {
+      op = isLit ? '1' : '0.28';
+    }
+    el.setAttribute('opacity', op);
+  });
+
+  svg.querySelectorAll('[data-edge-id]').forEach(el => {
+    const edgeId = el.getAttribute('data-edge-id');
+    const src = el.getAttribute('data-source');
+    const tgt = el.getAttribute('data-target');
+    const isLit = G.activeEdges.has(edgeId);
+    const touchesHover = hoverId && (src === hoverId || tgt === hoverId);
+    const touchesMatch = hasSearch && (G.searchMatches.has(src) || G.searchMatches.has(tgt));
+
+    let op = '1';
+    if (hoverId) {
+      op = (touchesHover || isLit) ? '1' : '0.15';
+    } else if (hasSearch) {
+      op = (touchesMatch || isLit) ? '1' : '0.18';
+    } else if (hasActive) {
+      op = isLit ? '1' : '0.24';
+    }
+    el.setAttribute('opacity', op);
+  });
 }
 
 function renderSVG() {
@@ -477,11 +796,11 @@ function renderSVG() {
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
-    <marker id="arr-dim" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#525252" />
+    <marker id="arr-dim" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#666666" />
     </marker>
-    <marker id="arr-lit" viewBox="0 0 10 10" refX="21" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ffffff" />
+    <marker id="arr-lit" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#ffffff" />
     </marker>
   `;
   svg.appendChild(defs);
@@ -491,29 +810,57 @@ function renderSVG() {
   vp.setAttribute('transform', `translate(${G.tx}, ${G.ty}) scale(${G.scale})`);
   svg.appendChild(vp);
 
+  const hasSearchFilter = Boolean((document.getElementById('graph-search')?.value || '').trim());
+  const edgeOffsets = buildEdgeCurveData();
+
   G.edges.forEach((e, idx) => {
     const a = G.nodeMap[e.source], b = G.nodeMap[e.target];
     if (!a || !b) return;
 
     const isLit = G.activeEdges.has(e.id);
+    const ra = (isLit || (hasSearchFilter && G.searchMatches.has(a.id))) ? Math.max(a.radius, 16) : a.radius;
+    const rb = (isLit || (hasSearchFilter && G.searchMatches.has(b.id))) ? Math.max(b.radius, 16) : b.radius;
+
+    // Use canonical pair ordering for normal direction so parallel/reciprocal edges bow cleanly apart
+    const p1 = a.id < b.id ? a : b;
+    const p2 = a.id < b.id ? b : a;
+    const pdx = p2.x - p1.x;
+    const pdy = p2.y - p1.y;
+    const pdist = Math.hypot(pdx, pdy) || 1;
+    const offset = edgeOffsets[idx];
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2;
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const offset = 18;
-    const cx = mx - (dy / dist) * offset;
-    const cy = my + (dx / dist) * offset;
+    const cx = mx - (pdy / pdist) * offset;
+    const cy = my + (pdx / pdist) * offset;
+
+    // Clip curve endpoints cleanly to node circle borders
+    const sdx = (offset === 0 ? b.x : cx) - a.x;
+    const sdy = (offset === 0 ? b.y : cy) - a.y;
+    const sLen = Math.hypot(sdx, sdy) || 1;
+    const sx = a.x + (sdx / sLen) * (ra + 2);
+    const sy = a.y + (sdy / sLen) * (ra + 2);
+
+    const edx = b.x - (offset === 0 ? a.x : cx);
+    const edy = b.y - (offset === 0 ? a.y : cy);
+    const eLen = Math.hypot(edx, edy) || 1;
+    const ex = b.x - (edx / eLen) * (rb + 8);
+    const ey = b.y - (edy / eLen) * (rb + 8);
+
+    const edgeGroup = document.createElementNS(ns, 'g');
+    edgeGroup.setAttribute('data-edge-id', e.id);
+    edgeGroup.setAttribute('data-source', e.source);
+    edgeGroup.setAttribute('data-target', e.target);
 
     const pathId = `edge-path-${idx}`;
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('id', pathId);
-    path.setAttribute('d', `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`);
+    path.setAttribute('d', `M ${sx} ${sy} Q ${cx} ${cy} ${ex} ${ey}`);
     path.setAttribute('fill', 'none');
-    path.setAttribute('stroke', isLit ? '#ffffff' : '#333333');
-    path.setAttribute('stroke-width', isLit ? '2.4' : '1.2');
+    path.setAttribute('stroke', isLit ? '#ffffff' : '#404040');
+    path.setAttribute('stroke-width', isLit ? '2.4' : '1.35');
     path.setAttribute('marker-end', isLit ? 'url(#arr-lit)' : 'url(#arr-dim)');
     if (isLit) path.setAttribute('class', 'graph-edge-active');
-    vp.appendChild(path);
+    edgeGroup.appendChild(path);
 
     if (isLit) {
       const particle = document.createElementNS(ns, 'circle');
@@ -521,109 +868,167 @@ function renderSVG() {
       particle.setAttribute('fill', '#ffffff');
       particle.setAttribute('filter', 'url(#glow-white)');
       const anim = document.createElementNS(ns, 'animateMotion');
-      anim.setAttribute('dur', '1.4s');
+      anim.setAttribute('dur', '1.35s');
       anim.setAttribute('repeatCount', 'indefinite');
       const mpath = document.createElementNS(ns, 'mpath');
       mpath.setAttributeNS('http://www.w3.org/1999/xlink', 'href', `#${pathId}`);
       anim.appendChild(mpath);
       particle.appendChild(anim);
-      vp.appendChild(particle);
+      edgeGroup.appendChild(particle);
     }
 
     if (G.showLabels) {
-      const lx = (a.x + 2 * cx + b.x) / 4;
-      const ly = (a.y + 2 * cy + b.y) / 4;
-      const labelW = e.predicate.length * 5.6 + 10;
+      const lx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+      const ly = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+      const labelW = e.predicate.length * 5.6 + 12;
 
       const rect = document.createElementNS(ns, 'rect');
       rect.setAttribute('x', lx - labelW / 2);
-      rect.setAttribute('y', ly - 7);
+      rect.setAttribute('y', ly - 7.5);
       rect.setAttribute('width', labelW);
-      rect.setAttribute('height', 14);
-      rect.setAttribute('rx', 7);
-      rect.setAttribute('fill', isLit ? '#ffffff' : '#0a0a0a');
-      rect.setAttribute('stroke', isLit ? '#ffffff' : '#262626');
+      rect.setAttribute('height', 15);
+      rect.setAttribute('rx', 7.5);
+      rect.setAttribute('fill', isLit ? '#ffffff' : '#050505');
+      rect.setAttribute('stroke', isLit ? '#ffffff' : '#2e2e2e');
       rect.setAttribute('stroke-width', '0.9');
-      vp.appendChild(rect);
+      edgeGroup.appendChild(rect);
 
       const txt = document.createElementNS(ns, 'text');
       txt.setAttribute('x', lx);
       txt.setAttribute('y', ly + 3);
       txt.setAttribute('text-anchor', 'middle');
-      txt.setAttribute('fill', isLit ? '#000000' : '#a3a3a3');
+      txt.setAttribute('fill', isLit ? '#000000' : '#b3b3b3');
       txt.setAttribute('font-size', '8.5');
       txt.setAttribute('font-family', 'JetBrains Mono, monospace');
       txt.setAttribute('font-weight', isLit ? '700' : '500');
       txt.textContent = e.predicate;
-      vp.appendChild(txt);
+      edgeGroup.appendChild(txt);
     }
+
+    vp.appendChild(edgeGroup);
   });
 
   G.nodes.forEach(n => {
     const isLit = G.activeNodes.has(n.id);
+    const isSearchMatch = hasSearchFilter && G.searchMatches.has(n.id);
+    const isHighlighted = isLit || isSearchMatch;
+    const nodeR = isHighlighted ? Math.max(n.radius, 16) : n.radius;
+
     const g = document.createElementNS(ns, 'g');
     g.setAttribute('class', 'graph-node');
+    g.setAttribute('data-node-id', n.id);
     g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
+
+    const tooltip = document.createElementNS(ns, 'title');
+    tooltip.textContent = `${n.id} (${n.degree} connection${n.degree === 1 ? '' : 's'}${n.isRoot ? ' · Root' : ''})`;
+    g.appendChild(tooltip);
+
+    if (isHighlighted) {
+      const halo = document.createElementNS(ns, 'circle');
+      halo.setAttribute('class', 'graph-halo-pulse');
+      halo.setAttribute('r', nodeR + 5);
+      halo.setAttribute('fill', 'none');
+      halo.setAttribute('stroke', 'rgba(255,255,255,0.45)');
+      halo.setAttribute('stroke-width', '1.3');
+      g.appendChild(halo);
+    }
 
     const circle = document.createElementNS(ns, 'circle');
     circle.setAttribute('class', 'node-ring');
-    circle.setAttribute('r', isLit ? '16' : (n.isRoot ? '15' : '12'));
-    circle.setAttribute('fill', isLit ? '#ffffff' : '#0a0a0a');
-    circle.setAttribute('stroke', isLit ? '#ffffff' : (n.isRoot ? '#ffffff' : '#737373'));
-    circle.setAttribute('stroke-width', isLit || n.isRoot ? '2' : '1.3');
-    if (isLit) circle.setAttribute('filter', 'url(#glow-white)');
+    circle.setAttribute('r', nodeR);
+    circle.setAttribute('fill', isHighlighted ? '#ffffff' : '#0a0a0a');
+    circle.setAttribute('stroke', isHighlighted ? '#ffffff' : (n.isRoot ? '#ffffff' : '#7a7a7a'));
+    circle.setAttribute('stroke-width', isHighlighted || n.isRoot ? '2' : '1.4');
+    if (isHighlighted) circle.setAttribute('filter', 'url(#glow-white)');
     g.appendChild(circle);
 
-    if (n.isRoot && !isLit) {
+    if (n.isRoot && !isHighlighted) {
       const core = document.createElementNS(ns, 'circle');
       core.setAttribute('r', '4');
       core.setAttribute('fill', '#ffffff');
       g.appendChild(core);
     }
 
+    // Crisp dark pill behind label text so crossing edges never obscure node names
+    const shortLabel = n.id.length > 22 ? n.id.slice(0, 20) + '…' : n.id;
+    const pillW = Math.max(40, shortLabel.length * 6.1 + 14);
+    const pillY = nodeR + 6;
+
+    const labelBg = document.createElementNS(ns, 'rect');
+    labelBg.setAttribute('x', -pillW / 2);
+    labelBg.setAttribute('y', pillY);
+    labelBg.setAttribute('width', pillW);
+    labelBg.setAttribute('height', 17);
+    labelBg.setAttribute('rx', 4);
+    labelBg.setAttribute('fill', isHighlighted ? '#ffffff' : 'rgba(5, 5, 5, 0.92)');
+    labelBg.setAttribute('stroke', isHighlighted ? '#ffffff' : '#262626');
+    labelBg.setAttribute('stroke-width', '0.8');
+    g.appendChild(labelBg);
+
     const label = document.createElementNS(ns, 'text');
-    label.setAttribute('y', isLit ? '28' : '25');
+    label.setAttribute('y', pillY + 11.5);
     label.setAttribute('text-anchor', 'middle');
-    label.setAttribute('fill', isLit ? '#ffffff' : '#d4d4d4');
-    label.setAttribute('font-size', isLit ? '11' : '10');
+    label.setAttribute('fill', isHighlighted ? '#000000' : '#e5e5e5');
+    label.setAttribute('font-size', isHighlighted ? '10.5' : '10');
     label.setAttribute('font-family', 'Inter, sans-serif');
-    label.setAttribute('font-weight', isLit ? '700' : '500');
-    label.textContent = n.id.length > 20 ? n.id.slice(0, 18) + '…' : n.id;
+    label.setAttribute('font-weight', isHighlighted ? '700' : '500');
+    label.textContent = shortLabel;
     g.appendChild(label);
 
+    g.addEventListener('mouseenter', () => {
+      if (!G.dragNode && !G.panning) applyHoverHighlight(n.id);
+    });
+    g.addEventListener('mouseleave', () => {
+      if (!G.dragNode && !G.panning) applyHoverHighlight(null);
+    });
     g.addEventListener('mousedown', e => {
       e.stopPropagation();
       G.dragNode = n;
-      openNodeInspector(n.id);
+      G.dragMoved = false;
+      G.userInteracted = true;
+    });
+    g.addEventListener('click', e => {
+      e.stopPropagation();
+      if (!G.dragMoved) openNodeInspector(n.id);
     });
 
     vp.appendChild(g);
   });
+
+  applyHoverHighlight(G.hoverNodeId);
+  updateGraphHUD();
 }
 
 // Graph Pan, Zoom & Node Drag Listeners
 const kgSvg = document.getElementById('kg-svg');
 kgSvg.addEventListener('wheel', e => {
   e.preventDefault();
-  zoomGraph(e.deltaY < 0 ? 1.1 : 0.9);
+  zoomAtClientPoint(e.deltaY < 0 ? 1.1 : 0.9, e.clientX, e.clientY);
 }, { passive: false });
 
 kgSvg.addEventListener('mousedown', e => {
   G.panning = true;
+  G.panMoved = false;
+  G.userInteracted = true;
   G.panStart = { x: e.clientX - G.tx, y: e.clientY - G.ty };
+});
+
+kgSvg.addEventListener('click', () => {
+  if (!G.panMoved) closeNodeInspector();
 });
 
 window.addEventListener('mousemove', e => {
   if (G.dragNode) {
+    G.dragMoved = true;
     const rect = kgSvg.getBoundingClientRect();
     G.dragNode.x = (e.clientX - rect.left - G.tx) / G.scale;
     G.dragNode.y = (e.clientY - rect.top - G.ty) / G.scale;
     renderSVG();
   } else if (G.panning) {
+    G.panMoved = true;
     G.tx = e.clientX - G.panStart.x;
     G.ty = e.clientY - G.panStart.y;
-    const vp = document.getElementById('kg-viewport');
-    if (vp) vp.setAttribute('transform', `translate(${G.tx}, ${G.ty}) scale(${G.scale})`);
+    applyViewportTransform();
   }
 });
 
@@ -632,22 +1037,142 @@ window.addEventListener('mouseup', () => {
   G.dragNode = null;
 });
 
-function zoomGraph(factor) {
-  G.scale = Math.max(0.4, Math.min(2.6, G.scale * factor));
-  const vp = document.getElementById('kg-viewport');
-  if (vp) vp.setAttribute('transform', `translate(${G.tx}, ${G.ty}) scale(${G.scale})`);
+function zoomAtClientPoint(factor, clientX, clientY) {
+  const rect = kgSvg.getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const oldScale = G.scale;
+  const newScale = Math.max(0.35, Math.min(2.8, oldScale * factor));
+  G.tx = px - ((px - G.tx) / oldScale) * newScale;
+  G.ty = py - ((py - G.ty) / oldScale) * newScale;
+  G.scale = newScale;
+  G.userInteracted = true;
+  applyViewportTransform();
 }
 
-function fitGraphToView() {
-  G.scale = 1; G.tx = 0; G.ty = 0;
-  const vp = document.getElementById('kg-viewport');
-  if (vp) vp.setAttribute('transform', 'translate(0, 0) scale(1)');
+function zoomGraph(factor) {
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.zoom(1 / factor);
+    return;
+  }
+  const rect = kgSvg.getBoundingClientRect();
+  zoomAtClientPoint(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
 }
+
+function fitGraphToView(markInteracted = false) {
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.fitToView(markInteracted);
+    return;
+  }
+  if (!G.nodes.length) {
+    G.scale = 1; G.tx = 0; G.ty = 0;
+    applyViewportTransform();
+    return;
+  }
+  if (markInteracted) G.userInteracted = false;
+
+  const { w, h } = getSvgDimensions();
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  G.nodes.forEach(n => {
+    const halfLabelW = Math.max(40, Math.min(n.id.length, 22) * 3.1 + 12);
+    minX = Math.min(minX, n.x - halfLabelW);
+    maxX = Math.max(maxX, n.x + halfLabelW);
+    minY = Math.min(minY, n.y - n.radius - 10);
+    maxY = Math.max(maxY, n.y + n.radius + 32);
+  });
+
+  const pad = 36;
+  const graphW = Math.max(60, maxX - minX);
+  const graphH = Math.max(60, maxY - minY);
+  const scale = Math.max(0.4, Math.min(1.65, Math.min((w - pad * 2) / graphW, (h - pad * 2) / graphH)));
+
+  G.scale = scale;
+  G.tx = w / 2 - ((minX + maxX) / 2) * scale;
+  G.ty = h / 2 - ((minY + maxY) / 2) * scale;
+  applyViewportTransform();
+}
+
+function clearActivePath() {
+  G.activeNodes.clear();
+  G.activeEdges.clear();
+  G.activePathOrder = [];
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.refreshHighlights();
+    updateGraphHUD();
+  } else {
+    renderSVG();
+  }
+}
+
+function exportGraphSVG() {
+  const svg = document.getElementById('kg-svg');
+  if (!svg) return;
+  const clone = svg.cloneNode(true);
+  const { w, h } = getSvgDimensions();
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', w);
+  clone.setAttribute('height', h);
+
+  const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  bg.setAttribute('width', '100%');
+  bg.setAttribute('height', '100%');
+  bg.setAttribute('fill', '#000000');
+  clone.insertBefore(bg, clone.firstChild);
+
+  const serializer = new XMLSerializer();
+  const blob = new Blob([serializer.serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'symbolic-knowledge-graph.svg';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function toggleGraphFullscreen(forceState) {
+  const panel = document.getElementById('kbpanel-graph');
+  const btn = document.getElementById('btn-fullscreen');
+  if (!panel) return;
+
+  const next = typeof forceState === 'boolean' ? forceState : !G.fullscreen;
+  G.fullscreen = next;
+  panel.classList.toggle('kg-fullscreen', next);
+  document.body.style.overflow = next ? 'hidden' : '';
+
+  if (btn) {
+    btn.classList.toggle('active', next);
+    btn.textContent = next ? 'EXIT ✕' : '⛶ FULL';
+  }
+
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+        Graph3D.resize();
+        Graph3D.fitToView(false);
+      } else {
+        renderSVG();
+        fitGraphToView(false);
+      }
+    }, 60);
+  });
+}
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && G.fullscreen) {
+    toggleGraphFullscreen(false);
+  }
+});
 
 function toggleEdgeLabels() {
   G.showLabels = !G.showLabels;
   document.getElementById('btn-toggle-labels').classList.toggle('active', G.showLabels);
-  renderSVG();
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.refreshHighlights();
+  } else {
+    renderSVG();
+  }
 }
 
 function openNodeInspector(entityId) {
@@ -673,12 +1198,75 @@ function openNodeInspector(entityId) {
     html += `<div class="text-silver text-[10px] uppercase mt-2">Related Rules (${relR.length})</div>`;
     html += relR.map(r => `<div class="text-silver">[${escapeHtml(r.id)}] IF ${escapeHtml(r.condition)} THEN ${escapeHtml(r.conclusion)}</div>`).join('');
   }
-  document.getElementById('insp-body').innerHTML = html || '<div class="text-silver">No connections.</div>';
+  html += `<div class="pt-2 mt-2 border-t border-hairline">
+    <button id="insp-query-btn" class="btn-outline w-full py-1 px-2 rounded text-[10px] font-mono uppercase tracking-wider">Query This Entity →</button>
+  </div>`;
+  document.getElementById('insp-body').innerHTML = html;
+  const queryBtn = document.getElementById('insp-query-btn');
+  if (queryBtn) {
+    queryBtn.addEventListener('click', () => askSuggested(`Tell me about ${entityId}`));
+  }
   card.classList.remove('hidden');
 }
 
 function closeNodeInspector() {
   document.getElementById('node-inspector').classList.add('hidden');
+}
+
+function handleGraphSearchInput() {
+  const input = document.getElementById('graph-search');
+  const clearBtn = document.getElementById('graph-search-clear');
+  const countEl = document.getElementById('graph-search-count');
+  const raw = (input?.value || '').trim();
+
+  if (clearBtn) clearBtn.classList.toggle('hidden', !raw);
+  G.searchMatches.clear();
+
+  if (!raw) {
+    if (countEl) countEl.textContent = '';
+    if (G.mode === '3d' && typeof Graph3D !== 'undefined') Graph3D.refreshHighlights();
+    else renderSVG();
+    return;
+  }
+
+  const terms = extractHighlightTerms(raw);
+  G.nodes.forEach(n => {
+    const low = n.id.toLowerCase();
+    if (terms.every(t => low.includes(t.toLowerCase()))) {
+      G.searchMatches.add(n.id);
+    }
+  });
+
+  if (countEl) {
+    const n = G.searchMatches.size;
+    countEl.textContent = `${n} ${n === 1 ? 'node' : 'nodes'}`;
+  }
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') Graph3D.refreshHighlights();
+  else renderSVG();
+}
+
+function clearGraphSearch() {
+  const input = document.getElementById('graph-search');
+  if (input) input.value = '';
+  handleGraphSearchInput();
+}
+
+function focusFirstGraphMatch() {
+  const firstId = Array.from(G.searchMatches)[0];
+  if (!firstId) return;
+  openNodeInspector(firstId);
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.focusNode(firstId);
+    return;
+  }
+  const node = G.nodeMap[firstId];
+  if (node) {
+    const { w, h } = getSvgDimensions();
+    G.tx = w / 2 - node.x * G.scale;
+    G.ty = h / 2 - node.y * G.scale;
+    G.userInteracted = true;
+    applyViewportTransform();
+  }
 }
 
 /* ============================================================================
@@ -690,7 +1278,11 @@ async function runQuery() {
   if (!q) return;
 
   const badge = document.getElementById('ans-badge');
+  const ansText = document.getElementById('ans-text');
+  const traceEl = document.getElementById('proof-trace');
   badge.textContent = 'INFERRING...';
+  ansText.innerHTML = '<div class="w-full space-y-2 py-1"><div class="h-3 w-3/4 rounded bg-carbon skeleton-pulse"></div><div class="h-3 w-1/2 rounded bg-carbon skeleton-pulse"></div></div>';
+  traceEl.innerHTML = '<div class="space-y-2 py-2"><div class="h-7 rounded bg-void border border-hairline skeleton-pulse"></div><div class="h-7 rounded bg-void border border-hairline skeleton-pulse"></div></div>';
 
   try {
     const res = await apiFetch('/api/query', {
@@ -698,7 +1290,10 @@ async function runQuery() {
       body: JSON.stringify({ query: q, strategy: strat })
     });
 
-    document.getElementById('ans-text').textContent = res.answer;
+    ansText.textContent = res.answer;
+    ansText.classList.remove('ans-reveal');
+    void ansText.offsetWidth;
+    ansText.classList.add('ans-reveal');
     badge.textContent = res.proven ? '100% DETERMINISTIC • VERIFIED' : 'CLOSED-WORLD REJECTION';
     badge.className = res.proven
       ? 'font-mono text-[10px] px-2.5 py-1 rounded bg-stark text-void font-bold uppercase tracking-wider'
@@ -709,7 +1304,6 @@ async function runQuery() {
     document.getElementById('ans-depth').textContent = res.depth;
     document.getElementById('ans-latency').textContent = `${Number(res.latency_ms).toFixed(2)} ms`;
 
-    const traceEl = document.getElementById('proof-trace');
     traceEl.innerHTML = '';
     res.trace.forEach((step, idx) => {
       const div = document.createElement('div');
@@ -726,64 +1320,193 @@ async function runQuery() {
 
     G.activeNodes = new Set(res.lit_nodes || []);
     G.activeEdges = new Set(res.lit_edges || []);
-    renderSVG();
+    if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+      Graph3D.refreshHighlights();
+      updateGraphHUD();
+    } else {
+      renderSVG();
+    }
   } catch (err) {
     badge.textContent = 'BACKEND ERROR';
     badge.className = 'font-mono text-[10px] px-2.5 py-1 rounded border border-silver text-silver uppercase tracking-wider';
-    document.getElementById('ans-text').textContent = `API error: ${err.message}`;
+    ansText.textContent = `API error: ${err.message}`;
   }
 }
 
 /* ============================================================================
-   7. FACTS TABLE & PRODUCTION RULES RENDERING
+   7. FACTS TABLE & PRODUCTION RULES SEARCH + RENDERING
    ============================================================================ */
+function extractHighlightTerms(rawQuery) {
+  if (!rawQuery) return [];
+  const terms = [];
+  const regex = /"([^"]+)"|(\S+)/g;
+  let match;
+  while ((match = regex.exec(rawQuery)) !== null) {
+    const token = (match[1] || match[2] || '').trim();
+    if (!token || token.startsWith('-')) continue;
+    const colonIdx = token.indexOf(':');
+    if (colonIdx > 0 && colonIdx < token.length - 1) {
+      const val = token.slice(colonIdx + 1).trim();
+      if (val) terms.push(val);
+    } else {
+      terms.push(token);
+    }
+  }
+  return Array.from(new Set(terms)).filter(t => t.length >= 2);
+}
+
+function highlightText(value, terms) {
+  const raw = String(value);
+  if (!terms || !terms.length) return escapeHtml(raw);
+  const escapedPatterns = terms
+    .slice()
+    .sort((a, b) => b.length - a.length)
+    .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!escapedPatterns.length) return escapeHtml(raw);
+
+  const re = new RegExp(`(${escapedPatterns.join('|')})`, 'gi');
+  let out = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    out += escapeHtml(raw.slice(lastIdx, m.index));
+    out += `<mark class="bg-stark text-void px-0.5 rounded-sm font-semibold">${escapeHtml(m[0])}</mark>`;
+    lastIdx = re.lastIndex;
+    if (m.index === re.lastIndex) re.lastIndex++;
+  }
+  out += escapeHtml(raw.slice(lastIdx));
+  return out;
+}
+
+function scheduleFactsFilter() {
+  clearTimeout(factsFilterTimer);
+  factsFilterTimer = setTimeout(() => renderFactsTable(), 110);
+}
+
+function clearFactsSearch() {
+  const el = document.getElementById('facts-search');
+  if (el) el.value = '';
+  renderFactsTable();
+}
+
 async function renderFactsTable() {
   const filter = (document.getElementById('facts-search')?.value || '').trim();
-  const seq = ++factsFilterSeq;
+  const clearBtn = document.getElementById('facts-search-clear');
+  const countEl = document.getElementById('facts-search-count');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !filter);
 
+  const seq = ++factsFilterSeq;
   let rows = KB.facts;
   if (filter) {
     try {
       rows = await apiFetch(`/api/kb/facts?q=${encodeURIComponent(filter)}`);
     } catch (_) {
-      const lower = filter.toLowerCase();
-      rows = KB.facts.filter(f =>
-        f.id.toLowerCase().includes(lower) ||
-        f.subject.toLowerCase().includes(lower) ||
-        f.predicate.toLowerCase().includes(lower) ||
-        f.object.toLowerCase().includes(lower)
-      );
+      const terms = extractHighlightTerms(filter).map(t => t.toLowerCase());
+      rows = KB.facts.filter(f => {
+        const blob = `${f.id} ${f.subject} ${f.predicate} ${f.predicate.replace(/_/g, ' ')} ${f.object}`.toLowerCase();
+        return terms.every(t => blob.includes(t));
+      });
     }
   }
 
   if (seq !== factsFilterSeq) return;
 
-  document.getElementById('facts-tbody').innerHTML = rows.map(f => `
+  if (countEl) {
+    countEl.textContent = filter ? `${rows.length} / ${KB.facts.length}` : `${KB.facts.length} total`;
+  }
+
+  const tbody = document.getElementById('facts-tbody');
+  if (!rows.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="4" class="py-8 px-4 text-center font-mono text-xs text-silver">
+          No facts match "${escapeHtml(filter)}". Try space-separated terms or qualifiers like pred:requires.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  const hlTerms = extractHighlightTerms(filter);
+  tbody.innerHTML = rows.map(f => `
     <tr class="hover:bg-carbon transition">
-      <td class="py-2 px-3 text-silver">${escapeHtml(f.id)}</td>
-      <td class="py-2 px-3 text-stark font-medium">${escapeHtml(f.subject)}</td>
-      <td class="py-2 px-3"><span class="px-1.5 py-0.5 rounded bg-carbon border border-hairline text-silver">${escapeHtml(f.predicate)}</span></td>
-      <td class="py-2 px-3 text-stark">${escapeHtml(f.object)}</td>
+      <td class="py-2 px-3 text-silver">${highlightText(f.id, hlTerms)}</td>
+      <td class="py-2 px-3 text-stark font-medium">${highlightText(f.subject, hlTerms)}</td>
+      <td class="py-2 px-3"><span class="px-1.5 py-0.5 rounded bg-carbon border border-hairline text-silver">${highlightText(f.predicate, hlTerms)}</span></td>
+      <td class="py-2 px-3 text-stark">${highlightText(f.object, hlTerms)}</td>
     </tr>
   `).join('');
 }
 
-function renderRulesList() {
+function scheduleRulesFilter() {
+  clearTimeout(rulesFilterTimer);
+  rulesFilterTimer = setTimeout(() => renderRulesList(), 110);
+}
+
+function clearRulesSearch() {
+  const el = document.getElementById('rules-search');
+  if (el) el.value = '';
+  renderRulesList();
+}
+
+async function renderRulesList() {
   const el = document.getElementById('rules-list');
+  const filter = (document.getElementById('rules-search')?.value || '').trim();
+  const clearBtn = document.getElementById('rules-search-clear');
+  const countEl = document.getElementById('rules-search-count');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !filter);
+
+  const seq = ++rulesFilterSeq;
+  let rules = KB.rules;
+  if (filter) {
+    try {
+      rules = await apiFetch(`/api/kb/rules?q=${encodeURIComponent(filter)}`);
+    } catch (_) {
+      const terms = extractHighlightTerms(filter).map(t => t.toLowerCase());
+      rules = KB.rules.filter(r => {
+        const blob = `${r.id} ${r.condition} ${r.conclusion}`.toLowerCase();
+        return terms.every(t => blob.includes(t));
+      });
+    }
+  }
+
+  if (seq !== rulesFilterSeq) return;
+
+  if (countEl) {
+    countEl.textContent = filter ? `${rules.length} / ${KB.rules.length}` : `${KB.rules.length} total`;
+  }
+
   if (!KB.rules.length) {
     el.innerHTML = '<div class="font-mono text-xs text-silver p-6 border border-dashed border-hairline rounded text-center">No IF-THEN production rules found.</div>';
     return;
   }
-  el.innerHTML = KB.rules.map(r => `
-    <div class="bg-void border border-hairline rounded p-3.5 font-mono text-xs">
-      <div class="flex items-center justify-between mb-1.5">
-        <span class="px-1.5 py-0.5 rounded bg-stark text-void font-bold text-[10px]">${escapeHtml(r.id)}</span>
-        <span class="text-[10px] text-silver">MODUS PONENS RULE</span>
+
+  if (!rules.length) {
+    el.innerHTML = `<div class="font-mono text-xs text-silver p-6 border border-dashed border-hairline rounded text-center">No rules match "${escapeHtml(filter)}".</div>`;
+    return;
+  }
+
+  const hlTerms = extractHighlightTerms(filter);
+  el.innerHTML = '';
+  rules.forEach(r => {
+    const card = document.createElement('div');
+    card.className = 'bg-void border border-hairline rounded p-3.5 font-mono text-xs';
+    card.innerHTML = `
+      <div class="flex items-center justify-between mb-1.5 gap-2">
+        <span class="px-1.5 py-0.5 rounded bg-stark text-void font-bold text-[10px]">${highlightText(r.id, hlTerms)}</span>
+        <div class="flex items-center gap-2">
+          <span class="text-[10px] text-silver">MODUS PONENS RULE</span>
+          <button type="button" class="test-rule-btn btn-outline px-2 py-0.5 rounded text-[10px]">Test Rule →</button>
+        </div>
       </div>
-      <div class="text-silver"><span class="text-stark font-semibold">IF</span> ${escapeHtml(r.condition)}</div>
-      <div class="text-stark mt-1"><span class="text-silver font-semibold">THEN</span> ${escapeHtml(r.conclusion)}</div>
-    </div>
-  `).join('');
+      <div class="text-silver"><span class="text-stark font-semibold">IF</span> ${highlightText(r.condition, hlTerms)}</div>
+      <div class="text-stark mt-1"><span class="text-silver font-semibold">THEN</span> ${highlightText(r.conclusion, hlTerms)}</div>
+    `;
+    card.querySelector('.test-rule-btn').addEventListener('click', () => {
+      askSuggested(`What happens if ${r.condition}?`);
+    });
+    el.appendChild(card);
+  });
 }
 
 /* ============================================================================
@@ -1034,7 +1757,10 @@ function switchView(name) {
   document.getElementById(`nav-${name}`).classList.add('active');
 
   if (name === 'workspace') {
-    setTimeout(() => renderSVG(), 60);
+    setTimeout(() => {
+      if (G.mode === '3d' && typeof Graph3D !== 'undefined') Graph3D.resize();
+      else renderSVG();
+    }, 60);
   }
 }
 
@@ -1047,14 +1773,36 @@ function switchKBTab(tab) {
   document.getElementById(`kbtab-${tab}`).className =
     'kbtab-btn px-3 py-1 rounded font-mono text-xs bg-stark text-void font-semibold transition';
 
-  if (tab === 'graph') renderSVG();
+  if (tab === 'graph') {
+    if (G.mode === '3d' && typeof Graph3D !== 'undefined') Graph3D.resize();
+    else renderSVG();
+  }
 }
 
 /* ============================================================================
    INITIALIZE ON WINDOW LOAD
    ============================================================================ */
-window.onload = function () {
-  loadPreset('university');
+window.onload = async function () {
+  if (typeof BootLoader3D !== 'undefined') {
+    BootLoader3D.init();
+    BootLoader3D.setProgress(35, 'Connecting Symbolic Engine...');
+    setTimeout(() => BootLoader3D.hide(), 2800);
+  }
+
   selectPipelineStep(0);
   renderSimStep();
+  setGraphMode(G.mode, false);
+
+  if (typeof BootLoader3D !== 'undefined') {
+    BootLoader3D.setProgress(68, 'Building 3D Knowledge Graph...');
+  }
+  await loadPreset('university');
+
+  if (G.mode === '3d' && typeof Graph3D !== 'undefined') {
+    Graph3D.resize();
+  }
+
+  if (typeof BootLoader3D !== 'undefined') {
+    BootLoader3D.hide();
+  }
 };

@@ -13,6 +13,9 @@
   <!-- PDF.js CDN for Client-Side PDF Text Extraction -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 
+  <!-- Three.js CDN for 3D Knowledge Graph & Boot Lattice -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -130,10 +133,24 @@
     }
 
     /* SVG Graph Animations & Styling */
+    @keyframes edgeFlow {
+      to { stroke-dashoffset: -28; }
+    }
     .graph-edge-active {
       stroke: #ffffff !important;
       stroke-width: 2.4px !important;
+      stroke-dasharray: 8 6;
+      animation: edgeFlow 0.85s linear infinite;
       filter: url(#glow-white);
+    }
+    @keyframes ringPulse {
+      0%, 100% { transform: scale(1); opacity: 0.72; }
+      50% { transform: scale(1.24); opacity: 0.22; }
+    }
+    .graph-halo-pulse {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ringPulse 1.6s ease-in-out infinite;
     }
     .graph-node {
       cursor: grab;
@@ -146,6 +163,35 @@
       filter: url(#glow-white);
     }
 
+    /* Answer & Fullscreen Animations */
+    @keyframes answerReveal {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .ans-reveal {
+      animation: answerReveal 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes fsPopIn {
+      from { opacity: 0; transform: scale(0.985); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    #kbpanel-graph.kg-fullscreen {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: #0a0a0a;
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      animation: fsPopIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    #kbpanel-graph.kg-fullscreen #kg-viewport-box,
+    #kbpanel-graph.kg-fullscreen #kg-3d-container,
+    #kbpanel-graph.kg-fullscreen #kg-svg {
+      min-height: 0;
+      height: 100%;
+    }
+
     /* Pipeline Step Active Card */
     .step-card.active {
       background: #ffffff;
@@ -153,9 +199,52 @@
       border-color: #ffffff;
     }
     .step-card.active .step-sub { color: #333333; }
+
+    /* Loading Shimmer & Boot Transition */
+    @keyframes scanBar {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(250%); }
+    }
+    .loading-scan {
+      animation: scanBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes skeletonShimmer {
+      0%, 100% { opacity: 0.35; }
+      50% { opacity: 0.75; }
+    }
+    .skeleton-pulse {
+      animation: skeletonShimmer 1.2s ease-in-out infinite;
+    }
+    #boot-loader {
+      transition: opacity 0.42s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.42s ease;
+    }
+    #boot-loader.boot-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col bg-void text-stark selection:bg-white selection:text-black">
+
+  <!-- ========================================================================
+       3D MONOCHROME BOOT PRELOADER OVERLAY
+       ======================================================================== -->
+  <div id="boot-loader" class="fixed inset-0 z-[100] bg-void/95 backdrop-blur-md flex flex-col items-center justify-center p-6">
+    <div class="relative w-36 h-36 mb-4 flex items-center justify-center">
+      <canvas id="boot-3d-canvas" width="144" height="144" class="w-36 h-36"></canvas>
+      <div class="pointer-events-none absolute inset-0 flex items-center justify-center font-mono font-bold text-lg text-stark tracking-tighter">
+        Σ
+      </div>
+    </div>
+    <div class="font-display font-bold text-xl tracking-tight text-stark mb-1">SYMBOLIC.QA</div>
+    <div id="boot-status" class="font-mono text-[11px] text-silver uppercase tracking-widest mb-4">
+      Initializing Symbolic Engine...
+    </div>
+    <div class="w-56 h-1 bg-carbon border border-hairline rounded-full overflow-hidden">
+      <div id="boot-progress" class="h-full bg-stark transition-all duration-300" style="width: 28%"></div>
+    </div>
+  </div>
 
   <!-- ========================================================================
        STICKY MONOCHROME NAVIGATION BAR
@@ -304,13 +393,17 @@
             </div>
           </div>
 
-          <!-- TAB 1: INTERACTIVE SVG KNOWLEDGE GRAPH -->
+          <!-- TAB 1: INTERACTIVE 3D / 2D KNOWLEDGE GRAPH -->
           <div id="kbpanel-graph" class="kbpanel flex-1 flex flex-col">
             <!-- Graph Toolbar -->
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5 pb-2.5 border-b border-hairline">
-              <!-- Layout Switcher -->
-              <div class="flex items-center gap-1">
-                <span class="font-mono text-[10px] text-silver uppercase mr-1">Layout:</span>
+              <!-- Renderer Mode + Layout Switcher -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <div class="flex items-center bg-void border border-hairline rounded p-0.5 mr-1">
+                  <button onclick="setGraphMode('3d')" id="mode-3d" class="mode-btn px-2 py-0.5 rounded font-mono text-[10px] bg-stark text-void font-bold transition">3D</button>
+                  <button onclick="setGraphMode('2d')" id="mode-2d" class="mode-btn px-2 py-0.5 rounded font-mono text-[10px] text-silver hover:text-stark transition">2D</button>
+                </div>
+                <span class="font-mono text-[10px] text-silver uppercase mr-0.5">Layout:</span>
                 <button onclick="setGraphLayout('force')" id="layout-force" class="layout-btn btn-outline active px-2.5 py-1 rounded font-mono text-[11px]">Force</button>
                 <button onclick="setGraphLayout('hierarchical')" id="layout-hierarchical" class="layout-btn btn-outline px-2.5 py-1 rounded font-mono text-[11px]">Hierarchical</button>
                 <button onclick="setGraphLayout('circular')" id="layout-circular" class="layout-btn btn-outline px-2.5 py-1 rounded font-mono text-[11px]">Circular</button>
@@ -319,15 +412,55 @@
               <div class="flex items-center gap-1">
                 <button onclick="zoomGraph(1.18)" title="Zoom In" class="btn-outline w-7 h-7 rounded font-mono text-xs flex items-center justify-center">+</button>
                 <button onclick="zoomGraph(0.84)" title="Zoom Out" class="btn-outline w-7 h-7 rounded font-mono text-xs flex items-center justify-center">−</button>
-                <button onclick="fitGraphToView()" title="Fit to View" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">FIT</button>
+                <button onclick="fitGraphToView(true)" title="Fit Graph to View" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">FIT</button>
                 <button onclick="rerunPhysics()" title="Re-run Physics" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">PHYSICS</button>
                 <button onclick="toggleEdgeLabels()" id="btn-toggle-labels" class="btn-outline active px-2 h-7 rounded font-mono text-[10px]">LABELS</button>
+                <button onclick="toggle3DSpin()" id="btn-3d-spin" title="Toggle 3D Auto-Orbit" class="btn-outline active px-2 h-7 rounded font-mono text-[10px]">ORBIT</button>
+                <button onclick="exportGraphDiagram()" id="btn-export-graph" title="Download Graph" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">EXPORT</button>
+                <button onclick="toggleGraphFullscreen()" id="btn-fullscreen" title="Toggle Full Screen (Esc to exit)" class="btn-outline px-2 h-7 rounded font-mono text-[10px]">⛶ FULL</button>
               </div>
             </div>
 
-            <!-- Interactive SVG Viewport -->
-            <div class="relative flex-1 min-h-[400px] bg-void border border-hairline rounded-lg overflow-hidden bg-dot-grid">
-              <svg id="kg-svg" class="w-full h-full min-h-[400px] select-none"></svg>
+            <!-- Graph Node Search Bar -->
+            <div class="flex items-center gap-2 mb-2.5">
+              <div class="relative flex-1">
+                <input type="text" id="graph-search"
+                  oninput="handleGraphSearchInput()"
+                  onkeydown="if(event.key==='Enter') focusFirstGraphMatch()"
+                  placeholder="Search graph nodes (Enter to inspect)..."
+                  class="w-full bg-void border border-hairline rounded px-3 py-1.5 pr-7 font-mono text-xs text-stark focus:outline-none focus:border-stark" />
+                <button id="graph-search-clear" onclick="clearGraphSearch()" title="Clear node search"
+                  class="hidden absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs text-silver hover:text-stark">✕</button>
+              </div>
+              <span id="graph-search-count" class="font-mono text-[10px] text-silver shrink-0"></span>
+            </div>
+
+            <!-- Interactive 3D / 2D Viewport -->
+            <div id="kg-viewport-box" class="relative flex-1 min-h-[440px] bg-void border border-hairline rounded-lg overflow-hidden bg-dot-grid">
+              <!-- Top Loading Scan Bar -->
+              <div id="graph-loading-bar" class="hidden absolute top-0 left-0 right-0 h-0.5 bg-hairline overflow-hidden z-30">
+                <div class="h-full w-2/5 bg-stark loading-scan"></div>
+              </div>
+
+              <!-- Three.js 3D WebGL Container -->
+              <div id="kg-3d-container" class="relative w-full h-full min-h-[440px] select-none cursor-grab active:cursor-grabbing">
+                <canvas id="kg-3d-canvas" class="block w-full h-full"></canvas>
+                <div id="kg-3d-labels" class="pointer-events-none absolute inset-0 overflow-hidden"></div>
+              </div>
+
+              <!-- 2D SVG Fallback / Mode -->
+              <svg id="kg-svg" class="hidden w-full h-full min-h-[440px] select-none"></svg>
+
+              <!-- Top-Right HUD & Clear Path Pill -->
+              <div class="absolute top-3 right-3 flex items-center gap-2 z-10 pointer-events-none">
+                <button id="btn-clear-path" onclick="clearActivePath()"
+                  class="hidden pointer-events-auto font-mono text-[10px] px-2.5 py-1 rounded bg-stark text-void font-semibold hover:bg-silver transition">
+                  Clear Proof Highlight ✕
+                </button>
+                <div id="graph-hud" class="font-mono text-[10px] text-silver bg-obsidian/90 backdrop-blur-sm border border-hairline rounded px-2.5 py-1">
+                  0 nodes · 0 edges · 100%
+                </div>
+              </div>
 
               <!-- Floating Node Inspector Card -->
               <div id="node-inspector" class="hidden absolute top-3 left-3 w-72 max-w-[90%] bg-obsidian/95 backdrop-blur-md border border-stark rounded-lg p-3.5 shadow-2xl z-20">
@@ -343,8 +476,8 @@
 
               <!-- Legend Overlay -->
               <div class="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none font-mono text-[10px] text-silver">
-                <span>Drag nodes · Scroll to zoom · Drag canvas to pan · Click node to inspect</span>
-                <div class="flex items-center gap-3 bg-void/80 px-2.5 py-1 rounded border border-hairline">
+                <span id="graph-controls-hint">Drag to orbit · Shift+Drag to pan · Scroll to zoom · Click node to inspect</span>
+                <div class="flex items-center gap-3 bg-void/85 px-2.5 py-1 rounded border border-hairline">
                   <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-stark"></span> Active Path</span>
                   <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-stark"></span> Root</span>
                   <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full border border-silver"></span> Entity</span>
@@ -355,8 +488,18 @@
 
           <!-- TAB 2: FACTS (TRIPLES) TABLE WITH SEARCH -->
           <div id="kbpanel-facts" class="kbpanel hidden flex-1 flex flex-col">
-            <input type="text" id="facts-search" oninput="renderFactsTable()" placeholder="Filter facts by entity, predicate, or ID..."
-              class="mb-2.5 bg-void border border-hairline rounded px-3 py-1.5 font-mono text-xs text-stark focus:outline-none focus:border-stark" />
+            <div class="flex items-center gap-2 mb-2.5">
+              <div class="relative flex-1">
+                <input type="text" id="facts-search"
+                  oninput="scheduleFactsFilter()"
+                  onkeydown="if(event.key==='Enter') renderFactsTable()"
+                  placeholder="Search facts (e.g. 'AID201A requires', 'pred:is_a', 'subj:Earth', '-Jupiter')..."
+                  class="w-full bg-void border border-hairline rounded px-3 py-1.5 pr-7 font-mono text-xs text-stark focus:outline-none focus:border-stark" />
+                <button id="facts-search-clear" onclick="clearFactsSearch()" title="Clear fact search"
+                  class="hidden absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs text-silver hover:text-stark">✕</button>
+              </div>
+              <span id="facts-search-count" class="font-mono text-[10px] text-silver shrink-0"></span>
+            </div>
             <div class="flex-1 overflow-auto max-h-[390px] border border-hairline rounded bg-void">
               <table class="w-full text-left border-collapse font-mono text-xs">
                 <thead class="sticky top-0 bg-carbon border-b border-hairline text-silver uppercase text-[10px]">
@@ -372,9 +515,23 @@
             </div>
           </div>
 
-          <!-- TAB 3: PRODUCTION RULES LIST -->
-          <div id="kbpanel-rules" class="kbpanel hidden flex-1 overflow-auto max-h-[430px] space-y-2.5 pr-1">
-            <div id="rules-list" class="space-y-2.5"></div>
+          <!-- TAB 3: PRODUCTION RULES LIST WITH SEARCH -->
+          <div id="kbpanel-rules" class="kbpanel hidden flex-1 flex flex-col">
+            <div class="flex items-center gap-2 mb-2.5">
+              <div class="relative flex-1">
+                <input type="text" id="rules-search"
+                  oninput="scheduleRulesFilter()"
+                  onkeydown="if(event.key==='Enter') renderRulesList()"
+                  placeholder="Search rules (e.g. 'Attendance', 'if:CGPA', 'then:Blocked', 'R1')..."
+                  class="w-full bg-void border border-hairline rounded px-3 py-1.5 pr-7 font-mono text-xs text-stark focus:outline-none focus:border-stark" />
+                <button id="rules-search-clear" onclick="clearRulesSearch()" title="Clear rule search"
+                  class="hidden absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs text-silver hover:text-stark">✕</button>
+              </div>
+              <span id="rules-search-count" class="font-mono text-[10px] text-silver shrink-0"></span>
+            </div>
+            <div class="flex-1 overflow-auto max-h-[390px] space-y-2.5 pr-1">
+              <div id="rules-list" class="space-y-2.5"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -396,7 +553,7 @@
             <div class="flex gap-2 mb-3">
               <input id="query-input" type="text"
                 class="flex-1 bg-void border border-hairline rounded px-3.5 py-2.5 font-mono text-xs text-stark focus:outline-none focus:border-stark"
-                placeholder="Ask a question (e.g., 'What does X require?', 'Tell me about X')..."
+                placeholder="Ask a question or search keywords (e.g. 'What orbits Sun?', 'How is A connected to B?', 'AID201A')..."
                 onkeydown="if(event.key==='Enter') runQuery()" />
               <button onclick="runQuery()" class="btn-primary px-4 py-2.5 rounded font-mono text-xs font-semibold uppercase tracking-wider shrink-0">
                 Infer
@@ -726,8 +883,9 @@
   </footer>
 
   <!-- ========================================================================
-       FRONTEND CONTROLLER (API CLIENT, SVG KNOWLEDGE GRAPH & ANIMATIONS)
+       FRONTEND CONTROLLER (3D THREE.JS GRAPH, API CLIENT, SVG GRAPH & UI)
        ======================================================================== -->
+  <script src="graph3d.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

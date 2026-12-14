@@ -67,6 +67,7 @@ class KnowledgeBaseData:
     rules: List[ProductionRule] = field(default_factory=list)
     entities: List[str] = field(default_factory=list)
     adj: Dict[str, List[AdjacencyEdge]] = field(default_factory=dict)
+    rev_adj: Dict[str, List[AdjacencyEdge]] = field(default_factory=dict)
     in_degree: Dict[str, int] = field(default_factory=dict)
     out_degree: Dict[str, int] = field(default_factory=dict)
 
@@ -148,6 +149,7 @@ def parse_document_to_kb(
     entities: List[str] = []
     entity_seen: Set[str] = set()
     adj: Dict[str, List[AdjacencyEdge]] = {}
+    rev_adj: Dict[str, List[AdjacencyEdge]] = {}
     in_degree: Dict[str, int] = {}
     out_degree: Dict[str, int] = {}
 
@@ -197,6 +199,9 @@ def parse_document_to_kb(
         adj.setdefault(subj, []).append(
             AdjacencyEdge(predicate=predicate, object=obj, factId=fact_id)
         )
+        rev_adj.setdefault(obj, []).append(
+            AdjacencyEdge(predicate=predicate, object=subj, factId=fact_id)
+        )
         out_degree[subj] = out_degree.get(subj, 0) + 1
         in_degree[obj] = in_degree.get(obj, 0) + 1
 
@@ -238,6 +243,7 @@ def parse_document_to_kb(
         rules=rules,
         entities=entities,
         adj=adj,
+        rev_adj=rev_adj,
         in_degree=in_degree,
         out_degree=out_degree,
     )
